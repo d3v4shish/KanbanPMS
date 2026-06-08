@@ -1,0 +1,49 @@
+# Python environments and package state
+.venv/
+.venv-*/
+venv/
+env/
+.uv-cache/
+*.egg-info/
+
+# Python caches and test output
+__pycache__/
+**/__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+
+# KanbanPMS local runtime data
+_kanban_data/
+_kanban_backups/
+.kanbanpms_logs/
+*.kanban.lock*
+*.lock.stale.*
+*.stale.*
+
+# Generated benchmark data
+benchmarks/fixtures/
+benchmarks/results/
+benchmarks/tmp/
+
+# Build and packaging output
+build/
+dist/
+*.spec.bak
+
+# Rust build output
+rust_kanban_pms_egui/target/
+
+# Logs and temporary files
+tmp/
+temp/
+*.tmp
+*.bak
+*.log
+
+# OS and editor noise
+.DS_Store
+Thumbs.db

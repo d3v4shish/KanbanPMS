@@ -1,0 +1,148 @@
+#define MyAppId "__APP_ID__"
+#define MyAppName "__APP_NAME__"
+#define MyAppVersion "__APP_VERSION__"
+#define MyAppExeName "__APP_EXE_NAME__"
+#define MyBundleRoot "__BUNDLE_SOURCE_ROOT__"
+#define MyOutputDir "__OUTPUT_DIR__"
+#define MyOutputBaseFilename "__OUTPUT_BASENAME__"
+#define MySetupIconFile "__SETUP_ICON_FILE__"
+
+[Setup]
+AppId={#MyAppId}
+AppName={#MyAppName}
+AppVersion={#MyAppVersion}
+AppVerName={#MyAppName} {#MyAppVersion}
+DefaultDirName={code:GetDefaultInstallDir}
+DefaultGroupName={#MyAppName}
+AllowNoIcons=no
+UsePreviousAppDir=no
+UsePreviousPrivileges=no
+PrivilegesRequired=lowest
+PrivilegesRequiredOverridesAllowed=dialog
+WizardStyle=modern
+Compression=lzma2/max
+SolidCompression=yes
+OutputDir={#MyOutputDir}
+OutputBaseFilename={#MyOutputBaseFilename}
+SetupIconFile={#MySetupIconFile}
+UninstallDisplayIcon={app}\{#MyAppExeName}
+
+[Languages]
+Name: "english"; MessagesFile: "compiler:Default.isl"
+
+[Tasks]
+Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; Flags: unchecked
+
+[Files]
+Source: "{#MyBundleRoot}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+[Icons]
+Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"
+Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"; Tasks: desktopicon
+
+[Run]
+Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#MyAppName}}"; Flags: nowait postinstall skipifsilent
+
+[Code]
+const
+  AppIdValue = '{#MyAppId}';
+  UninstallSubkey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\' + AppIdValue + '_is1';
+
+function NormalizePath(const Value: String): String;
+begin
+  Result := RemoveBackslashUnlessRoot(Value);
+end;
+
+function GetInstallRootKey: Integer;
+begin
+  if IsAdminInstallMode then
+    Result := HKLM
+  else
+    Result := HKCU;
+end;
+
+function GetOppositeInstallRootKey: Integer;
+begin
+  if IsAdminInstallMode then
+    Result := HKCU
+  else
+    Result := HKLM;
+end;
+
+function QueryInstallLocation(const RootKey: Integer; var InstallDir: String): Boolean;
+begin
+  Result := RegQueryStringValue(RootKey, UninstallSubkey, 'Inno Setup: App Path', InstallDir);
+  if not Result then
+    Result := RegQueryStringValue(RootKey, UninstallSubkey, 'InstallLocation', InstallDir);
+end;
+
+function GetCurrentModeLabel: String;
+begin
+  if IsAdminInstallMode then
+    Result := 'all-users'
+  else
+    Result := 'current-user';
+end;
+
+function GetDefaultInstallDir(Param: String): String;
+var
+  ExistingDir: String;
+begin
+  if QueryInstallLocation(GetInstallRootKey, ExistingDir) then begin
+    Result := ExistingDir;
+    exit;
+  end;
+
+  Result := ExpandConstant('{autopf}\{#MyAppName}');
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  ExistingDir: String;
+  OtherModeDir: String;
+begin
+  Result := '';
+
+  if QueryInstallLocation(GetOppositeInstallRootKey, OtherModeDir) then begin
+    if IsAdminInstallMode then
+      Result :=
+        'A current-user installation already exists at:' + #13#10 + OtherModeDir + #13#10#13#10 +
+        'Uninstall the current-user version before installing for all users.'
+    else
+      Result :=
+        'An all-users installation already exists at:' + #13#10 + OtherModeDir + #13#10#13#10 +
+        'Uninstall the all-users version before installing for the current user.';
+    exit;
+  end;
+
+  if QueryInstallLocation(GetInstallRootKey, ExistingDir) then begin
+    if CompareText(NormalizePath(WizardDirValue), NormalizePath(ExistingDir)) <> 0 then
+      Result :=
+        'A ' + GetCurrentModeLabel + ' installation already exists at:' + #13#10 + ExistingDir + #13#10#13#10 +
+        'Use the existing folder for the upgrade or uninstall the old version first.';
+  end;
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  RemoveData: Integer;
+begin
+  if CurUninstallStep <> usPostUninstall then
+    exit;
+
+  RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', '{#MyAppName}');
+
+  RemoveData := MsgBox(
+    'Remove application data, config, logs, and backups too?',
+    mbConfirmation,
+    MB_YESNO
+  );
+
+  if RemoveData <> IDYES then
+    exit;
+
+  { Remove only the current user's data roots; shared installs do not own every user's profile data. }
+  DelTree(ExpandConstant('{userappdata}\{#MyAppName}'), True, True, True);
+  DelTree(ExpandConstant('{localappdata}\{#MyAppName}'), True, True, True);
+  DelTree(ExpandConstant('{userdocs}\{#MyAppName}'), True, True, True);
+end;
