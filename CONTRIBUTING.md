@@ -28,7 +28,6 @@ git diff --check
 
 - Do not commit runtime workspaces, lock files, logs, caches, virtual
   environments, build output, or packaged binaries.
-- Keep PyQt as the production app path unless the change explicitly targets the
-  experimental Rust prototype.
+- Keep `prod/` focused on the production PyQt app path.
 - Prefer simple functions and explicit code over speculative abstraction.
 - Add focused tests when behavior changes.

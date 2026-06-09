@@ -34,7 +34,7 @@ def _make_task(column_index, task_index):
             f"Task {task_index + 1} for column {column_index + 1}\n\n"
             f"- workload: {(task_index % 7) + 1}\n"
             f"- owner: bench-{column_index % 4}\n"
-            f"- notes: validate the Rust egui port against the PyQt baseline."
+            f"- notes: validate PyQt workspace loading against representative boards."
         ),
         "tags": [f"col-{column_index + 1}", f"group-{task_index % 5}"],
         "priority": priority,

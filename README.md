@@ -108,17 +108,6 @@ Inno Setup 6 must be installed and available on `PATH`, or discoverable through
 - `tests/`: unit and Qt widget tests.
 - `scripts/`: local bundle and installer helpers.
 - `docs/`: architecture and release notes.
-- `rust_kanban_pms_egui/`: experimental Rust/egui prototype.
-
-## Rust egui Prototype
-
-The Rust app under `rust_kanban_pms_egui/` is experimental and not the
-production app for this release. It is kept for prototype and benchmark work and
-uses separate runtime storage from the PyQt app.
-
-```powershell
-cargo run --offline --manifest-path rust_kanban_pms_egui/Cargo.toml
-```
 
 ## License
 

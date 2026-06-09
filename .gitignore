@@ -34,9 +34,6 @@ build/
 dist/
 *.spec.bak
 
-# Rust build output
-rust_kanban_pms_egui/target/
-
 # Logs and temporary files
 tmp/
 temp/
