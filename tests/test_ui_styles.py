@@ -104,15 +104,16 @@ class UiStyleTests(unittest.TestCase):
             ],
         )
 
-    def test_editor_surface_restores_legacy_font(self):
+    def test_editor_surface_uses_shared_ui_font(self):
         style = getTaskContentSurfaceStyle(1.0, editing=True, card_font_scale=DEFAULT_CARD_FONT_SCALE)
-        self.assertIn('font-family: "Yusei Magic"', style)
+        self.assertIn('font-family: "Segoe UI Variable Text"', style)
+        self.assertNotIn("Yusei Magic", style)
         self.assertIn("font-size: 16px", style)
 
-    def test_column_title_style_is_monospace(self):
+    def test_column_title_style_uses_shared_ui_font(self):
         style = getColumnTitleStyle(1.0)
-        self.assertIn("Iosevka", style)
-        self.assertIn("monospace", style)
+        self.assertIn('font-family: "Segoe UI Variable Text"', style)
+        self.assertNotIn("monospace", style)
 
     def test_ui_font_scale_updates_menu_metrics(self):
         setActiveUiFontScale(1.0)

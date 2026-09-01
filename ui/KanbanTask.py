@@ -141,6 +141,7 @@ class MarkdownEditor(QTextEdit):
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self._last_height = None
+        self._surface_style = ""
         self.textChanged.connect(self.adjustHeight)
         self.applySurfaceStyle(DEFAULT_MENU_SCALE, editing=True)
     
@@ -170,7 +171,11 @@ class MarkdownEditor(QTextEdit):
 
     def applySurfaceStyle(self, scale, editing=True):
         card_scale = self.parent().app.getCardFontScale() if self.parent() and hasattr(self.parent(), "app") else DEFAULT_CARD_FONT_SCALE
-        self.setStyleSheet(getTaskContentSurfaceStyle(scale, editing=editing, card_font_scale=card_scale))
+        style = getTaskContentSurfaceStyle(scale, editing=editing, card_font_scale=card_scale)
+        if style == self._surface_style:
+            return
+        self._surface_style = style
+        self.setStyleSheet(style)
 
     def canInsertFromMimeData(self, source):
         if self.parent() and hasattr(self.parent(), "canHandleEditorMimeData") and self.parent().canHandleEditorMimeData(source):
@@ -207,6 +212,7 @@ class MarkdownViewer(RichTextEdit):
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self._last_height = None
+        self._surface_style = ""
         self._document_ref = None
         self._adjust_height_slot = self.adjustHeight
         self._bindDocument(self.document())
@@ -291,7 +297,11 @@ class MarkdownViewer(RichTextEdit):
 
     def applySurfaceStyle(self, scale, editing=False):
         card_scale = self.parent().app.getCardFontScale() if self.parent() and hasattr(self.parent(), "app") else DEFAULT_CARD_FONT_SCALE
-        self.setStyleSheet(getTaskContentSurfaceStyle(scale, editing=editing, card_font_scale=card_scale))
+        style = getTaskContentSurfaceStyle(scale, editing=editing, card_font_scale=card_scale)
+        if style == self._surface_style:
+            return
+        self._surface_style = style
+        self.setStyleSheet(style)
 
     def deleteLater(self):
         self.detachDocumentSignals()
@@ -332,6 +342,7 @@ class MarkdownStackedWidget(QStackedWidget):
         self.prepared_base_path = ""
         self.viewer_dirty = True
         self._is_disposed = False
+        self._surface_style = ""
         self.viewer.installEventFilter(self)
         self.applySurfaceStyle(DEFAULT_MENU_SCALE)
         self.app.registerThemeListener(self.applyTheme)
@@ -442,7 +453,10 @@ class MarkdownStackedWidget(QStackedWidget):
         self.viewer.applySurfaceStyle(scale, editing=False)
         if self.editor is not None:
             self.editor.applySurfaceStyle(scale, editing=True)
-        self.setStyleSheet("QStackedWidget { background: transparent; border: none; }")
+        style = "QStackedWidget { background: transparent; border: none; }"
+        if style != self._surface_style:
+            self._surface_style = style
+            self.setStyleSheet(style)
 
     def applyTheme(self, _theme):
         if self._is_disposed or _qtObjectDeleted(self) or _qtObjectDeleted(getattr(self, "viewer", None)):
@@ -597,15 +611,26 @@ class KanbanTaskItem(QWidget):
         return dict(self.task_data)
 
     def setTaskData(self, task, prepared_view=None):
-        previous_text = str(self.task_data.get("text", ""))
+        previous_data = self.task_data
+        previous_text = str(previous_data.get("text", ""))
         normalized = normalizeTaskData(task)
+        text_changed = str(normalized.get("text", "")) != previous_text
+        presentation_changed = any(
+            normalized.get(key) != previous_data.get(key)
+            for key in ("priority", "due", "archived")
+        )
         if isinstance(prepared_view, PreparedTaskView):
             self.prepared_view = prepared_view
-        elif str(normalized.get("text", "")) != previous_text:
+        elif text_changed:
             self.prepared_view = None
         self.task_data = normalized
         self.updateSearchIndex()
-        self.setText(self.task_data, prepared_view=self.prepared_view)
+        if text_changed:
+            self.setText(self.task_data, prepared_view=self.prepared_view)
+        elif presentation_changed:
+            if self.metadata_editor is not None:
+                self.syncMetadataToEditor()
+            self.refreshViewerState()
 
     def deleteSelf(self):
         self.prepareForShutdown()
@@ -655,6 +680,29 @@ class KanbanTaskItem(QWidget):
             parent_layout.removeWidget(self)
         self.setParent(None)
         self.deleteLater()
+
+    def ensureWritableForInteraction(self, action_name="card change"):
+        column = getattr(self, "parent_column", None)
+        if column and hasattr(column, "ensureWritableForInteraction"):
+            return bool(column.ensureWritableForInteraction(action_name))
+        return True
+
+    def applyReadOnlyState(self, read_only):
+        read_only = bool(read_only)
+        editor = getattr(self.wgtMarkdownStackedWidget(), "editor", None)
+        if editor is not None:
+            editor.setReadOnly(read_only)
+        if self.metadata_editor is not None:
+            for widget in (self.priority_input, self.due_input, self.archived_input):
+                widget.setEnabled(not read_only)
+        if hasattr(self, "wgt_edit_task"):
+            self.wgtEditTaskButton().setEnabled(not read_only)
+        if hasattr(self, "wgt_delete_task"):
+            self.wgtDeleteTaskButton().setEnabled(not read_only)
+        if hasattr(self, "wgt_insert_image"):
+            self.wgtInsertImageButton().setEnabled(not read_only)
+        if hasattr(self, "wgt_paste_image"):
+            self.wgtPasteImageButton().setEnabled(not read_only)
         
     def deleteAll(self):
         self.deleteSelf()
@@ -678,6 +726,8 @@ class KanbanTaskItem(QWidget):
     # handlers:
     #
     def deleteTaskClickHandler(self):
+        if not self.ensureWritableForInteraction("card deletion"):
+            return
         if hasattr(self, "parent_column") and self.parent_column:
             board = self.parent_column.getBoard() if hasattr(self.parent_column, "getBoard") else None
             app_widget = board.parentWidget() if board else None
@@ -704,12 +754,16 @@ class KanbanTaskItem(QWidget):
         
     
     def editTaskClickHandler(self):
+        if not self.ensureWritableForInteraction("card editing"):
+            return
         if self.wgtMarkdownStackedWidget().isEditor():
             self.leaveEditorMode()
         else:
             self.enterEditorMode()
 
     def editorTextChangedHandler(self):
+        if not self.ensureWritableForInteraction("card editing"):
+            return
         self.text_changed = True
         self.task_data["text"] = self.wgtMarkdownStackedWidget().getText()
         self.task_data["updated_at"] = utcNowIso()
@@ -723,6 +777,8 @@ class KanbanTaskItem(QWidget):
         self.scheduleActionVisibilityUpdate()
 
     def metadataChangedHandler(self):
+        if not self.ensureWritableForInteraction("card metadata editing"):
+            return
         self.prepared_view = None
         self.syncMetadataFromEditor()
         self.task_data["updated_at"] = utcNowIso()
@@ -753,6 +809,8 @@ class KanbanTaskItem(QWidget):
         self.leaveEditorMode()
 
     def enterEditorMode(self):
+        if not self.ensureWritableForInteraction("card editing"):
+            return False
         self.ensureMetadataEditor()
         self.syncMetadataToEditor()
         self.wgtMarkdownStackedWidget().openEditor()
@@ -762,6 +820,7 @@ class KanbanTaskItem(QWidget):
         self.applyCardVisualState()
         self.scheduleActionVisibilityUpdate()
         self.syncCardHeight()
+        return True
 
     def leaveEditorMode(self):
         if self.metadata_editor is not None:
@@ -817,7 +876,10 @@ class KanbanTaskItem(QWidget):
         self.updateSearchIndex()
 
     def setShowArchived(self, show_archived):
-        self.show_archived = bool(show_archived)
+        show_archived = bool(show_archived)
+        if self.show_archived == show_archived:
+            return
+        self.show_archived = show_archived
         self.refreshViewerState()
 
     def isArchived(self):
@@ -1062,6 +1124,12 @@ class KanbanTaskItem(QWidget):
         ):
             widget.installEventFilter(self)
         self.applyCompactWidth(self.app.getMenuScale(), self._currentCompactWidth())
+        board = self.parent_column.getBoard() if getattr(self, "parent_column", None) else None
+        self.applyReadOnlyState(
+            bool(getattr(board._getOwningPanel(), "read_only_mode", False))
+            if board and hasattr(board, "_getOwningPanel")
+            else False
+        )
         self._positionActionBar()
         return self.actions_container
 
@@ -1110,7 +1178,6 @@ class KanbanTaskItem(QWidget):
         self.action_spacer.setObjectName("task-action-spacer")
         self.action_spacer.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
         self.action_spacer.setFixedHeight(0)
-        self.action_spacer.setStyleSheet("background: transparent; border: none;")
         self.main_layout.addWidget(self.action_spacer)
         self.main_layout.addWidget(self.wgtMarkdownStackedWidget(self), 80)
         self.main_layout.addWidget(self.buildMetadataViewer())
@@ -1435,6 +1502,8 @@ class KanbanTaskItem(QWidget):
         return True
 
     def insertImageFromMimeData(self, mime_data):
+        if not self.ensureWritableForInteraction("card image insertion"):
+            return False
         if not self.wgtMarkdownStackedWidget().isEditor():
             return False
         image_paths = self._imagePathsFromMimeData(mime_data)
@@ -1445,6 +1514,8 @@ class KanbanTaskItem(QWidget):
         return False
 
     def insertImageButtonHandler(self):
+        if not self.ensureWritableForInteraction("card image insertion"):
+            return
         if not self.wgtMarkdownStackedWidget().isEditor():
             self.enterEditorMode()
         file_path, _ = QFileDialog.getOpenFileName(
@@ -1461,6 +1532,8 @@ class KanbanTaskItem(QWidget):
             errorBox("Insert Image Failed", str(exc))
 
     def pasteImageButtonHandler(self):
+        if not self.ensureWritableForInteraction("card image insertion"):
+            return
         if not self.wgtMarkdownStackedWidget().isEditor():
             self.enterEditorMode()
         if not self.insertImageFromMimeData(QApplication.clipboard().mimeData()):
@@ -1590,7 +1663,10 @@ class TaskPreviewWidget(QWidget):
         return bool(self.task_data.get("archived", False))
 
     def setShowArchived(self, show_archived):
-        self.show_archived = bool(show_archived)
+        show_archived = bool(show_archived)
+        if self.show_archived == show_archived:
+            return
+        self.show_archived = show_archived
         self.refreshViewerState()
 
     def parseDueDate(self, due_text):
@@ -1906,7 +1982,7 @@ class DraggableTask(KanbanTaskItem):
         self.log = self.app.getLogger()
         
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        self.applyCardVisualState(force=True)
+        self.applyCardVisualState()
 
 
     def getData(self):
@@ -1914,6 +1990,8 @@ class DraggableTask(KanbanTaskItem):
 
     ## -- Events 
     def mousePressEvent(self, event):
+        if not self.ensureWritableForInteraction("card move"):
+            return super().mousePressEvent(event)
         if event.button() == Qt.LeftButton:
             board = self.parent_column.getBoard() if hasattr(self.parent_column, "getBoard") else None
             try:

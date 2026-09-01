@@ -1,7 +1,7 @@
 import os
 import shutil
 
-from PyQt5.QtCore import Qt, QThread, QTimer, pyqtSignal
+from PyQt5.QtCore import Qt, QRect, QThread, QTimer, pyqtSignal
 from PyQt5.QtWidgets import (
     QApplication,
     QAction,
@@ -80,6 +80,7 @@ class CategoryButtons(QWidget):
         self.vbox.setContentsMargins(10, 12, 10, 10)
         self.vbox.setSpacing(10)
 
+        self.lbl_product = QLabel(APP_NAME.upper())
         self.lbl_categories = QLabel("CATEGORIES")
         self.buttons_layout = QVBoxLayout()
         self.buttons_layout.setContentsMargins(0, 0, 0, 0)
@@ -99,6 +100,7 @@ class CategoryButtons(QWidget):
         self.footer_layout.addWidget(self.btn_add_category)
         self.footer_layout.addWidget(self.btn_delete_category)
 
+        self.vbox.addWidget(self.lbl_product)
         self.vbox.addWidget(self.lbl_categories)
         self.vbox.addLayout(self.buttons_layout)
         self.vbox.addStretch(1)
@@ -176,6 +178,7 @@ class CategoryButtons(QWidget):
     def applyMenuScale(self, scale):
         for btn in self.buttons:
             btn.applyMenuScale(scale)
+        self.lbl_product.setStyleSheet(getSidebarBrandStyle(scale))
         self.lbl_categories.setStyleSheet(getSidebarSectionLabelStyle(scale))
         self.lbl_actions.setStyleSheet(getSidebarSectionLabelStyle(scale))
         self.btn_add_category.setStyleSheet(getSidebarActionButtonStyle(scale, role="primary"))
@@ -205,15 +208,17 @@ class MainWindow(QWidget):
     def __init__(self, parent, app):
         super().__init__()
 
+        initial_geometry = self.getInitialWindowGeometry()
+
         initWindow(
             self,
             name=NAME_MAINWINDOW,
             title="stacked-kanban",
             window_title=APP_NAME,
-            x=0,
-            y=0,
-            w=1300,
-            h=700,
+            x=initial_geometry.x(),
+            y=initial_geometry.y(),
+            w=initial_geometry.width(),
+            h=initial_geometry.height(),
         )
         self.log = app.getLogger()
         self.app = app
@@ -230,6 +235,8 @@ class MainWindow(QWidget):
         self.onboarding_tour = None
         self._onboarding_auto_started = False
         self._suppress_onboarding_tour = False
+        self._compact_layout = False
+        self._sidebar_visible_before_compact = True
         self.reconcileCategoriesFromDisk()
         self.ensureCategoryExists(ARCHIVED_CATEGORY_NAME)
 
@@ -245,12 +252,52 @@ class MainWindow(QWidget):
         if hasattr(self.app, "registerDesktopIntegrationListener"):
             self.app.registerDesktopIntegrationListener(self.applyDesktopIntegration)
         self.applyWindowChrome()
+        self.applyResponsiveLayout(self.width())
+
+    @staticmethod
+    def getInitialWindowGeometry():
+        """Return a centered, screen-safe first-launch window geometry."""
+        screen = QApplication.primaryScreen()
+        if screen is None:
+            return QRect(0, 0, 1300, 700)
+        available = screen.availableGeometry()
+        width = min(1300, max(1, available.width() - 32))
+        height = min(960, max(1, available.height() - 80))
+        return QRect(
+            available.x() + max(0, (available.width() - width) // 2),
+            available.y() + max(0, (available.height() - height) // 2),
+            width,
+            height,
+        )
 
     def initSplitter(self):
         self.splitter = MinimizableSplitter(parent=self, orientation=Qt.Horizontal)
         self.splitter.addWidget(self.wgt_left)
         self.splitter.addWidget(self.right_stack)
         self.splitter.initializeSizes()
+
+    def isCompactLayout(self):
+        return self._compact_layout
+
+    def applyResponsiveLayout(self, width=None):
+        available_width = int(self.width() if width is None else width)
+        compact = available_width <= COMPACT_LAYOUT_MAX_WIDTH
+        if compact == self._compact_layout:
+            return
+        self._compact_layout = compact
+        if compact:
+            self._sidebar_visible_before_compact = self.splitter.left_visible
+            if self.splitter.left_visible:
+                self.splitter.toggleLeftPanel()
+        elif self._sidebar_visible_before_compact and not self.splitter.left_visible:
+            self.splitter.toggleLeftPanel()
+        for panel in self.right_panels.values():
+            if hasattr(panel, "setCompactLayout"):
+                panel.setCompactLayout(compact)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.applyResponsiveLayout(event.size().width())
 
     def initLeft(self):
         self.left_panel = QVBoxLayout()
@@ -395,6 +442,7 @@ class MainWindow(QWidget):
         data_dir = self.app.getDataDirectory()
         final_dir = os.path.join(data_dir, directory)
         panel = KanbanApp(parent=self, app=self.app, directory=final_dir)
+        panel.setCompactLayout(self.isCompactLayout())
         panel.boardLoadCompleted.connect(lambda _panel=panel: self.maybeStartOnboardingTour(_panel))
         self.right_panels[directory] = panel
         self.right_stack.addWidget(panel)
@@ -612,9 +660,23 @@ class MainWindow(QWidget):
             return
         target_path = self.getCategoryPath(category)
         data_root = os.path.abspath(self.app.getDataDirectory())
-        panel = self.right_panels.pop(category, None)
+        panel = self.right_panels.get(category)
+        if panel is not None and hasattr(panel, "flushPendingSaves"):
+            if not panel.flushPendingSaves(timeout_ms=5000):
+                errorBox(
+                    "Delete Category Failed",
+                    "The category was not deleted because its pending changes could not be saved. "
+                    "Resolve the save error and try again.",
+                )
+                return
         if panel is not None and hasattr(panel, "shutdownForClose"):
-            panel.shutdownForClose(timeout_ms=5000)
+            if not panel.shutdownForClose(timeout_ms=5000):
+                errorBox(
+                    "Delete Category Failed",
+                    "The category was not deleted because its pending changes could not be saved. "
+                    "Resolve the save error and try again.",
+                )
+                return
         try:
             if os.path.commonpath([data_root, target_path]) != data_root:
                 raise ValueError("Resolved category path is outside the data directory.")
@@ -630,6 +692,7 @@ class MainWindow(QWidget):
             if remaining:
                 next_category = remaining[min(index, len(remaining) - 1)]
         if panel is not None:
+            self.right_panels.pop(category, None)
             if self.right_panel == panel:
                 self.right_panel = None
             self.right_stack.removeWidget(panel)

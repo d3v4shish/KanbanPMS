@@ -135,7 +135,7 @@ class TitleLabel(QLabel):
         self.time = time.time()
 
     def mouseDoubleClickEvent(self, a0):
-        if self.parent():
+        if self.parent() and self.parent().isEditingEnabled():
             setNextWidgetInQStackedWidget(self.parent())
 
 class TitleLineEdit(QLineEdit):
@@ -161,6 +161,7 @@ class Title(QStackedWidget):
         self.name = name
         ##
         self.initUi()
+        self._editing_enabled = True
         self.text = text
         self.setText(text)
         
@@ -182,6 +183,15 @@ class Title(QStackedWidget):
     def getViewer(self):
         return self.label
 
+    def isEditingEnabled(self):
+        return self._editing_enabled
+
+    def setEditingEnabled(self, enabled):
+        self._editing_enabled = bool(enabled)
+        self.line_edit.setReadOnly(not self._editing_enabled)
+        if not self._editing_enabled and self.currentWidget() == self.line_edit:
+            self.setCurrentWidget(self.label)
+
     def toggle(self):
         # When we focus out of Editor, this should be called.
         if self.text_changed:
@@ -190,14 +200,11 @@ class Title(QStackedWidget):
 
         if self.currentWidget() == self.line_edit:
             self.setCurrentWidget(self.label)
-        else:
+        elif self._editing_enabled:
             self.setCurrentWidget(self.line_edit)
 
     def _displayText(self, text):
-        value = str(text)
-        if self.name == "column":
-            return value.upper()
-        return value
+        return str(text)
 
     def setText(self, text):
         if not isinstance(text, str):
@@ -233,13 +240,4 @@ class RichTextEdit(QTextEdit):
     def wheelEvent(self, event):
         #https://stackoverflow.com/questions/25813912/enable-text-zoom-via-ctrlwheel-in-qplaintextedit
         super().wheelEvent(event)
-    
-    def viewportEvent(self, event):
-        if not self.isReadOnly():
-            return super().viewportEvent(event)
-        if event.type() == event.Leave:
-            self.setDisabled(False)
-        elif event.type() == event.Enter:
-            self.setDisabled(True)
-        return super().viewportEvent(event)
     

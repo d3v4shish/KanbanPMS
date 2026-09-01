@@ -110,12 +110,14 @@ class KanbanColumnMenuBar(QWidget):
         self.title_label.getEditor().setToolTip("Rename column. Press Enter or click away to save.")
         self.accent_picker = ColumnAccentPicker(self)
         self.delete_button = QPushButton("Delete")
+        self.delete_button.setProperty("actionRole", "danger")
         self.delete_button.setToolTip("Delete this column and its cards.")
         self.hbox.addWidget(self.title_label)
         self.hbox.addWidget(self.accent_picker, alignment=Qt.AlignVCenter)
         self.hbox.addWidget(self.delete_button)
         if not self.disable_add_task:
             self.add_task_button = QPushButton("+ Card")
+            self.add_task_button.setProperty("actionRole", "primary")
             self.add_task_button.setToolTip("Add a card to this column.")
             self.hbox.addWidget(self.add_task_button)
 
@@ -161,14 +163,22 @@ class KanbanColumnMenuBar(QWidget):
         self._accent_color = str(color or "").strip()
         self.accent_picker.setColor(self._accent_color)
         self.refreshVisualStyle()
+
+    def setReadOnlyState(self, read_only):
+        read_only = bool(read_only)
+        self.title_label.setEditingEnabled(not read_only)
+        self.accent_picker.setEnabled(not read_only)
+        self.delete_button.setEnabled(not read_only)
+        if hasattr(self, "add_task_button"):
+            self.add_task_button.setEnabled(not read_only)
     
     
     ## -- handlers -- ##
     def titleChangedHandler(self, string):
         if self.parent():
             try:
-                self.parent().setTitle(string)
-                self.needsSaving.emit()
+                if self.parent().setTitle(string):
+                    self.needsSaving.emit()
             except Exception as exc:
                 self.title_label.setText(self.parent().title)
                 errorBox("Invalid Column Title", str(exc))
@@ -250,6 +260,20 @@ class DroppableColumn(QFrame):
             parent_board = parent_board.parentWidget()
         if parent_board and hasattr(parent_board, "markDirty"):
             parent_board.markDirty()
+
+    def ensureWritableForInteraction(self, action_name="column change"):
+        board = self.getBoard()
+        if board and hasattr(board, "ensureWritableForInteraction"):
+            return bool(board.ensureWritableForInteraction(action_name))
+        return True
+
+    def applyReadOnlyState(self, read_only):
+        menu_bar = self.getMenuBarWidget()
+        if menu_bar and hasattr(menu_bar, "setReadOnlyState"):
+            menu_bar.setReadOnlyState(read_only)
+        for task in self.getTasksWidgets():
+            if hasattr(task, "applyReadOnlyState"):
+                task.applyReadOnlyState(read_only)
 
     def resetNeedsSavingFlag(self):
         self.needs_saving = False
@@ -469,6 +493,8 @@ class DroppableColumn(QFrame):
         self.updateEmptyState()
 
     def insertTaskAt(self, task_data, index=None, emit_signal=True, prepared_view=None):
+        if emit_signal and not self.ensureWritableForInteraction("card creation"):
+            return None
         task = DraggableTask(
             normalizeTaskData(task_data),
             self,
@@ -477,6 +503,12 @@ class DroppableColumn(QFrame):
             prepared_view=prepared_view,
         )
         self._insertTaskWidget(task, index=index)
+        board = self.getBoard()
+        task.applyReadOnlyState(
+            bool(getattr(board._getOwningPanel(), "read_only_mode", False))
+            if board and hasattr(board, "_getOwningPanel")
+            else False
+        )
         if emit_signal:
             self.setNeedsSavingFlag()
             board = self.getBoard()
@@ -508,6 +540,11 @@ class DroppableColumn(QFrame):
         return any(isinstance(task, TaskPreviewWidget) for task in self.getTasksWidgets())
         
     def setTitle(self, text):
+        if not self.ensureWritableForInteraction("column rename"):
+            menu_bar = self.getMenuBarWidget()
+            if menu_bar:
+                menu_bar.title_label.setText(self.title)
+            return False
         text = str(text).strip()
         if not text:
             raise ValueError("Column title cannot be empty.")
@@ -520,6 +557,7 @@ class DroppableColumn(QFrame):
         board = self.getBoard()
         if board and hasattr(board, "refreshDerivedState"):
             board.refreshDerivedState()
+        return True
 
     def getAccentColor(self):
         if self.accent_color:
@@ -534,6 +572,8 @@ class DroppableColumn(QFrame):
         return self.column_type
 
     def setColumnType(self, column_type, emit_signal=True):
+        if emit_signal and not self.ensureWritableForInteraction("column type editing"):
+            return False
         normalized = normalizeColumnTypeId(column_type) or ""
         if normalized == self.column_type:
             return
@@ -551,8 +591,11 @@ class DroppableColumn(QFrame):
         if emit_signal:
             self.setNeedsSavingFlag()
             self.saveData.emit()
+        return True
 
     def setAccentColor(self, color, emit_signal=True):
+        if emit_signal and not self.ensureWritableForInteraction("column accent editing"):
+            return False
         normalized = str(color or "").strip()
         if normalized == self.accent_color:
             return
@@ -567,6 +610,7 @@ class DroppableColumn(QFrame):
         if emit_signal:
             self.setNeedsSavingFlag()
             self.saveData.emit()
+        return True
     
     def getTasksWidgets(self):
         """ gets all task card widgets from this column's vbox"""
@@ -620,7 +664,7 @@ class DroppableColumn(QFrame):
     #
     def add_task(self, text="New Task", emit_signal=True):
         """ a task is added and SaveData signal is emitted. """
-        self.insertTaskAt(text, index=None, emit_signal=emit_signal)
+        return self.insertTaskAt(text, index=None, emit_signal=emit_signal)
 
     def getBoard(self):
         parent_board = self.parentWidget()
@@ -695,11 +739,13 @@ class DroppableColumn(QFrame):
 
     def _reindexTasks(self):
         for index, task in enumerate(self.getTasksWidgets()):
-            task_data = task.getData()
-            task_data["position"] = index
-            task.setTaskData(task_data)
+            # Reordering only changes storage metadata.  Re-rendering every
+            # QTextDocument here made a large-board hydration quadratic.
+            task.task_data["position"] = index
 
     def _moveTaskWithinColumn(self, task_widget, insert_index):
+        if not self.ensureWritableForInteraction("card move"):
+            return
         tasks = self.getTasksWidgets()
         if task_widget not in tasks:
             return
@@ -743,6 +789,9 @@ class DroppableColumn(QFrame):
         super().dragLeaveEvent(event)
     
     def dropEvent(self, event):
+        if not self.ensureWritableForInteraction("card move"):
+            event.ignore()
+            return
         board = self.getBoard()
         if not self._canAcceptTaskDrop(event):
             if board:

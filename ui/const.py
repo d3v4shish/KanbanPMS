@@ -10,6 +10,7 @@ MAX_EXPANSION_COLUMN_COUNT = 3
 MIN_COLUMN_WIDTH = 300
 MIN_CARD_WIDTH = 260
 BOARD_BODY_MIN_HEIGHT = 120
+COMPACT_LAYOUT_MAX_WIDTH = 1180
 DEFAULT_MENU_SCALE = 1.0
 MIN_MENU_SCALE = 0.8
 MAX_MENU_SCALE = 1.8
@@ -208,27 +209,27 @@ THEMES = {
         "border": "#2c2c2c",
         "border_strong": "#373737",
         "text_primary": "#ece8e1",
-        "text_secondary": "#8e9296",
-        "text_muted": "#696d70",
-        "accent": "#667076",
-        "accent_soft": "#222426",
-        "danger": "#956057",
+        "text_secondary": "#b0b5b8",
+        "text_muted": "#8b9195",
+        "accent": "#8ea3a5",
+        "accent_soft": "#252a2b",
+        "danger": "#cb8478",
         "danger_soft": "#2a2221",
-        "success": "#5a6f60",
+        "success": "#82a887",
         "chip_bg": "#222222",
         "chip_bg_muted": "#1e1e1e",
         "chip_border": "#313131",
         "input_bg": "#1d1d1d",
-        "input_focus": "#7a8084",
+        "input_focus": "#a4b0b2",
         "drag_candidate": "#6d7377",
         "drag_hovered": "#848b8f",
         "drag_candidate_bg": "#202224",
         "drag_hovered_bg": "#242628",
         "icon_primary": "#ece8e1",
-        "icon_muted": "#8c9094",
-        "icon_accent": "#a3aaa5",
-        "icon_danger": "#9a6257",
-        "icon_success": "#5d7260",
+        "icon_muted": "#aab0b4",
+        "icon_accent": "#b5c3c3",
+        "icon_danger": "#d18b80",
+        "icon_success": "#8db693",
     },
     "ash": {
         "app_bg": "#161616",
@@ -765,7 +766,7 @@ def getAdaptiveColumnWidth(viewport_width, column_count, scale, spacing):
 def getCardTypography(scale):
     card_scale = clampCardFontScale(scale) * getActiveUiFontScale()
     return {
-        "body_font": max(12, int(round(17 * card_scale))),
+        "body_font": max(12, int(round(15 * card_scale))),
         "body_line": max(18, int(round(20 * card_scale))),
         "meta_font": max(10, int(round(10 * card_scale))),
         "editor_font": max(11, int(round(14 * card_scale))),
@@ -970,6 +971,21 @@ QLabel {{
 """
 
 
+@lru_cache(maxsize=16)
+def getSidebarBrandStyle(scale):
+    return f"""
+QLabel {{
+    color: {UI_COLORS['text_primary']};
+    font-size: {max(11, int(round(12 * clampMenuScale(scale))))}px;
+    font-weight: 800;
+    letter-spacing: 1.1px;
+    font-family: "Segoe UI Variable Text", "Inter", "Helvetica Neue", "Arial";
+    padding: 1px 2px 7px 2px;
+    border-bottom: 1px solid {UI_COLORS['border']};
+}}
+"""
+
+
 @lru_cache(maxsize=8)
 def getTitleBarPalette():
     profile = getStylePresetProfile()
@@ -1030,7 +1046,7 @@ def getMenuStripButtonStyle(scale, active=False):
     metrics = getMenuMetrics(scale)
     radius = getUiRadii(scale)
     background = UI_COLORS["surface_bg"] if active else "transparent"
-    border = UI_COLORS["border_strong"] if active else UI_COLORS["border"]
+    border = UI_COLORS["border_strong"] if active else "transparent"
     color = UI_COLORS["text_primary"] if active else UI_COLORS["text_secondary"]
     return f"""
 QToolButton {{
@@ -1038,7 +1054,7 @@ QToolButton {{
     color: {color};
     border: 1px solid {border};
     border-radius: {radius['pill']}px;
-    padding: {max(5, metrics['toolbar_padding_y'])}px {max(14, metrics['toolbar_padding_x'] + 2)}px;
+    padding: {max(4, metrics['toolbar_padding_y'] - 1)}px {max(12, metrics['toolbar_padding_x'])}px;
     font-size: {max(12, metrics['toolbar_font'] + 1)}px;
     font-weight: 750;
     min-height: {metrics['toolbar_height']}px;
@@ -1137,6 +1153,45 @@ QColorDialog QAbstractItemView {{
     selection-background-color: {UI_COLORS['surface_alt_bg']};
     selection-color: {UI_COLORS['text_primary']};
 }}
+"""
+
+
+@lru_cache(maxsize=32)
+def getSettingsDialogStyle(scale):
+    """Shared dialog shell so settings retains the active application theme."""
+    radius = getUiRadii(scale)
+    font_size = max(11, int(round(12 * clampMenuScale(scale))))
+    return f"""
+QDialog {{
+    background-color: {UI_COLORS['app_bg']};
+    color: {UI_COLORS['text_primary']};
+    font-family: "Inter", "Helvetica Neue", "Arial";
+    font-size: {font_size}px;
+}}
+QLabel {{ color: {UI_COLORS['text_secondary']}; background: transparent; }}
+QGroupBox {{
+    color: {UI_COLORS['text_primary']};
+    border: 1px solid {UI_COLORS['border']};
+    border-radius: {radius['medium']}px;
+    margin-top: 12px;
+    padding: 12px 10px 10px 10px;
+    font-weight: 700;
+}}
+QGroupBox::title {{ subcontrol-origin: margin; left: 10px; padding: 0px 4px; }}
+QTabWidget::pane {{ border: 1px solid {UI_COLORS['border']}; background-color: {UI_COLORS['panel_bg']}; }}
+QTabBar::tab {{
+    color: {UI_COLORS['text_secondary']}; background-color: {UI_COLORS['surface_bg']};
+    border: 1px solid {UI_COLORS['border']}; padding: 7px 14px; margin-right: 2px;
+}}
+QTabBar::tab:selected {{ color: {UI_COLORS['text_primary']}; background-color: {UI_COLORS['panel_bg']}; border-bottom-color: {UI_COLORS['panel_bg']}; }}
+QDialogButtonBox QPushButton {{
+    background-color: {UI_COLORS['surface_bg']}; color: {UI_COLORS['text_primary']};
+    border: 1px solid {UI_COLORS['border']}; border-radius: {radius['small']}px;
+    padding: 6px 14px; min-width: 82px; font-weight: 700;
+}}
+QDialogButtonBox QPushButton:hover {{ background-color: {UI_COLORS['surface_alt_bg']}; border-color: {UI_COLORS['border_strong']}; }}
+QTableWidget {{ background-color: {UI_COLORS['surface_bg']}; color: {UI_COLORS['text_primary']}; border: 1px solid {UI_COLORS['border']}; gridline-color: {UI_COLORS['border']}; }}
+QHeaderView::section {{ background-color: {UI_COLORS['surface_alt_bg']}; color: {UI_COLORS['text_secondary']}; border: none; border-bottom: 1px solid {UI_COLORS['border']}; padding: 5px; font-weight: 700; }}
 """
 
 
@@ -1305,10 +1360,7 @@ def getColumnFrameStyle(title, scale, drop_candidate=False, drop_hovered=False, 
         background = UI_COLORS["drag_hovered_bg"]
         border_color = UI_COLORS["drag_hovered"]
         border_width = 1
-    accent = str(accent_color or "").strip()
     left_rule = f"border-left: {border_width}px solid {border_color};"
-    if accent:
-        left_rule = f"border-left: {max(3, int(round(4 * clampMenuScale(scale))))}px solid {accent};"
     return f"""
 QFrame {{
     background-color: {background};
@@ -1404,12 +1456,13 @@ def getSummaryChipStyle(scale, kind="total"):
     else:
         base_color = UI_COLORS["text_secondary"]
         background = UI_COLORS["chip_bg_muted"]
-    text = _mix_hex_colors(base_color, UI_COLORS["text_primary"], 0.42)
+    text = _mix_hex_colors(base_color, UI_COLORS["text_primary"], 0.55)
+    border = _mix_hex_colors(base_color, UI_COLORS["border"], 0.35)
     return f"""
 QLabel {{
     color: {text};
     background-color: {background};
-    border: 1px solid {base_color};
+    border: 1px solid {border};
     border-radius: {radius['pill']}px;
     padding: {profile['chip_pad_y']}px {max(profile['chip_pad_x'], 8)}px;
     font-size: {max(9, int(round(metrics['board_button_font'] * 0.92)))}px;
@@ -1487,6 +1540,20 @@ QPushButton:hover {{
     background-color: {UI_COLORS['surface_alt_bg']};
     border: 1px solid {UI_COLORS['border_strong']};
 }}
+QPushButton[actionRole="primary"] {{
+    color: {UI_COLORS['text_primary']};
+    background-color: {UI_COLORS['accent_soft']};
+    border-color: {UI_COLORS['accent']};
+}}
+QPushButton[actionRole="danger"] {{
+    color: {UI_COLORS['danger']};
+    background-color: {UI_COLORS['danger_soft']};
+    border-color: {UI_COLORS['danger']};
+}}
+QPushButton[actionRole="danger"]:hover {{
+    background-color: {_mix_hex_colors(UI_COLORS['danger_soft'], UI_COLORS['surface_alt_bg'], 0.28)};
+    border-color: {UI_COLORS['danger']};
+}}
 """
 
 
@@ -1505,8 +1572,8 @@ QLabel#title-label-column, QLineEdit#title-edit-column {{
     font-weight: 700;
     background: transparent;
     padding: 0px 0px 1px 0px;
-    letter-spacing: 0.5px;
-    font-family: "Iosevka", "Iosevka Slab", "JetBrains Mono", "Consolas", monospace;
+    letter-spacing: 0px;
+    font-family: "Segoe UI Variable Text", "Inter", "Helvetica Neue", "Arial";
 }}
 QLabel#title-label-column {{
     border: none;
@@ -1533,7 +1600,7 @@ def getTaskEditorInputStyle(scale):
     radius = getUiRadii(scale)
     font_size = max(10, int(round(10 * clampMenuScale(scale))))
     return f"""
-QLineEdit, QComboBox, QDateEdit {{
+QLineEdit, QComboBox, QDateEdit, QDoubleSpinBox, QFontComboBox {{
     background-color: {UI_COLORS['input_bg']};
     color: {UI_COLORS['text_primary']};
     border: 1px solid {UI_COLORS['border']};
@@ -1590,7 +1657,7 @@ QCalendarWidget QAbstractItemView:enabled {{
     selection-background-color: {UI_COLORS['border_strong']};
     selection-color: {UI_COLORS['text_primary']};
 }}
-QLineEdit:focus, QComboBox:focus, QDateEdit:focus {{
+QLineEdit:focus, QComboBox:focus, QDateEdit:focus, QDoubleSpinBox:focus, QFontComboBox:focus {{
     border: 1px solid {UI_COLORS['input_focus']};
 }}
 QCheckBox {{
@@ -1641,17 +1708,11 @@ def getTaskCardStyle(scale, active=False, editing=False, archived=False, accent_
     border = UI_COLORS["border_strong"] if active or editing else UI_COLORS["border"]
     background = UI_COLORS["card_bg"] if not archived else "#1f1f1f"
     text = UI_COLORS["card_text"] if not archived else UI_COLORS["text_muted"]
-    accent = str(accent_color or "").strip()
-    left_width = base_width
-    left_color = border
-    if accent:
-        left_width = max(3, base_width + 1)
-        left_color = accent
     return f"""
 background-color: {background};
 color: {text};
 border: {base_width}px solid {border};
-border-left: {left_width}px solid {left_color};
+border-left: {base_width}px solid {border};
 border-radius: {radius['large']}px;
 """
 
@@ -1666,7 +1727,7 @@ def getTaskContentSurfaceStyle(scale, editing=False, card_font_scale=DEFAULT_CAR
     typography = getCardTypography(card_scale)
     if editing:
         font_rules = """
-    font-family: "Yusei Magic";
+    font-family: "Segoe UI Variable Text", "Inter", "Helvetica Neue", "Arial";
 """
         if abs(card_scale - DEFAULT_CARD_FONT_SCALE) > 0.001 or abs(getActiveUiFontScale() - DEFAULT_UI_FONT_SCALE) > 0.001:
             font_rules += f"""
@@ -1778,9 +1839,9 @@ def getTaskMetadataChipStyle(scale, kind="neutral", archived=False, card_font_sc
         bg = UI_COLORS["chip_bg"]
         border = UI_COLORS["chip_border"]
     elif kind == "archived":
-        fg = "#6f6f6f"
-        bg = "#e6e6e6"
-        border = "#c8c8c8"
+        fg = UI_COLORS["text_muted"]
+        bg = UI_COLORS["chip_bg_muted"]
+        border = UI_COLORS["border"]
     else:
         fg = UI_COLORS["text_primary"]
         bg = UI_COLORS["chip_bg"]
@@ -1794,7 +1855,7 @@ QLabel {{
     padding: 2px 6px;
     font-size: {font_size}px;
     font-weight: 600;
-    font-family: "Consolas";
+    font-family: "Segoe UI Variable Text", "Inter", "Helvetica Neue", "Arial";
 }}
 """
 
@@ -1808,7 +1869,7 @@ def getAccentPickerButtonStyle(color="", active=False):
 QPushButton {{
     background-color: {background};
     border: 1px solid {border};
-    border-radius: 2px;
+    border-radius: 8px;
 }}
 QPushButton:hover {{
     border: 1px solid {hover_border};
@@ -1823,7 +1884,7 @@ def getAccentSwatchStyle(color="", selected=False):
 QPushButton {{
     background-color: {swatch};
     border: 1px solid {border};
-    border-radius: 2px;
+    border-radius: 9px;
 }}
 QPushButton:hover {{
     border: 1px solid {UI_COLORS['border_strong']};

@@ -1,18 +1,21 @@
 import os
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
-from PyQt5.QtCore import QEvent, QRect, Qt
+from PyQt5.QtCore import QEvent, QRect, QSize, Qt
 from PyQt5.QtGui import QFont, QKeyEvent, QKeySequence
 from PyQt5.QtWidgets import QApplication, QWidget
+from PyQt5.QtTest import QTest
 
 from common import APP_NAME
-from common.common import defaultColumnTypeCatalog
+from common.common import defaultColumnTypeCatalog, getResolvedColumnTypeEntry
 from ui.KanbanApp import KanbanApp
 from ui.KanbanBoard import CollapsibleKanbanBoard
 from ui.KanbanTask import DraggableTask, TaskPreviewWidget, prepareBoardTaskViews
 from ui.VimiumHints import VimHintOverlay, generateHintCodes
+from ui.CustomWidget import Title
+from ui.const import getColumnFrameStyle, getColumnMenuBarStyle, getSettingsDialogStyle, getTaskCardStyle, getTaskMetadataChipStyle
 from ui.dialogs import GlobalColumnTypesDialog, SettingsDialog
 from ui.MainWindow import MainWindow
 
@@ -440,6 +443,83 @@ class UiLayoutTests(unittest.TestCase):
                 finally:
                     panel.shutdownForClose(timeout_ms=1000)
                     panel.deleteLater()
+
+    def test_portrait_toolbar_reflows_without_outer_horizontal_scroll(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            app = _DummyApp(temp_dir)
+            with patch.object(KanbanApp, "loadBoards", lambda self: None):
+                panel = KanbanApp(parent=None, app=app, directory=temp_dir)
+                try:
+                    panel.resize(1080, 900)
+                    panel.show()
+                    panel.setCompactLayout(True)
+                    panel.addBoard(
+                        "Portrait",
+                        board_payload={
+                            "board_name": "Portrait",
+                            "board_id": "portrait",
+                            "columns": [
+                                {"column_name": name, "tasks": []}
+                                for name in ("Todo", "In Progress", "Review", "Done")
+                            ],
+                        },
+                    )
+                    QApplication.processEvents()
+                    board = panel.bui_man.boards[0]
+                    board._refreshLayout()
+                    QApplication.processEvents()
+
+                    self.assertTrue(panel.isCompactLayout())
+                    self.assertTrue(panel.toolbar_secondary_host.isVisible())
+                    self.assertGreaterEqual(panel.layout_top_secondary.count(), 6)
+                    self.assertEqual(panel.scroll_area.horizontalScrollBarPolicy(), Qt.ScrollBarAlwaysOff)
+                    self.assertGreater(board.body_container.horizontalScrollBar().maximum(), 0)
+                    self.assertTrue(board.title_bar.btn_move_up.isHidden())
+                    self.assertTrue(board.title_bar.btn_move_down.isHidden())
+                    self.assertIn(board.title_bar.action_move_up, board.title_bar.menu.actions())
+
+                    panel.setCompactLayout(False)
+                    self.assertFalse(panel.toolbar_secondary_host.isVisible())
+                    self.assertFalse(board.title_bar.btn_move_up.isHidden())
+                    self.assertFalse(board.title_bar.btn_move_down.isHidden())
+                finally:
+                    panel.shutdownForClose(timeout_ms=1000)
+                    panel.deleteLater()
+
+    def test_initial_window_geometry_and_sidebar_are_portrait_safe(self):
+        class _PortraitScreen:
+            def availableGeometry(self):
+                return QRect(0, 0, 1080, 1920)
+
+            def size(self):
+                return QSize(1080, 1920)
+
+        with patch.object(QApplication, "primaryScreen", return_value=_PortraitScreen()):
+            geometry = MainWindow.getInitialWindowGeometry()
+        self.assertEqual(geometry.width(), 1048)
+        self.assertEqual(geometry.height(), 960)
+        self.assertEqual(geometry.x(), 16)
+        self.assertEqual(geometry.y(), 480)
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            app = _DummyApp(temp_dir)
+            with patch.object(KanbanApp, "loadBoards", lambda self: None), patch.object(
+                MainWindow, "initBackupService", lambda self: None
+            ):
+                window = MainWindow(parent=None, app=app)
+                try:
+                    window.resize(1080, 900)
+                    QApplication.processEvents()
+                    self.assertTrue(window.isCompactLayout())
+                    self.assertFalse(window.splitter.left_visible)
+                    window.toggleSidebar()
+                    self.assertTrue(window.splitter.left_visible)
+                    window.applyResponsiveLayout(1300)
+                    QApplication.processEvents()
+                    self.assertFalse(window.isCompactLayout())
+                finally:
+                    window.close()
+                    window.deleteLater()
 
     def test_main_window_starts_onboarding_after_loaded_panel_once(self):
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -985,6 +1065,90 @@ class UiLayoutTests(unittest.TestCase):
                     panel.shutdownForClose(timeout_ms=1000)
                     panel.deleteLater()
 
+    def test_read_only_mode_blocks_board_column_and_card_mutations(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            app = _DummyApp(temp_dir)
+            with patch.object(KanbanApp, "loadBoards", lambda self: None):
+                panel = KanbanApp(parent=None, app=app, directory=temp_dir)
+                try:
+                    panel.addBoard(
+                        "Locked Board",
+                        board_payload={
+                            "board_name": "Locked Board",
+                            "board_id": "locked-board",
+                            "columns": [{"column_name": "Todo", "tasks": [{"text": "Original"}]}],
+                        },
+                    )
+                    board = panel.bui_man.boards[0]
+                    column = board.getColumnsWidgets()[0]
+                    task = column.getTasksWidgets()[0]
+
+                    panel.read_only_mode = True
+                    panel.applyReadOnlyState()
+
+                    self.assertFalse(board.setTitle("Changed Board"))
+                    self.assertFalse(column.setTitle("Changed Column"))
+                    self.assertIsNone(board.add_column("Blocked"))
+                    self.assertIsNone(column.add_task("Blocked"))
+                    self.assertFalse(task.enterEditorMode())
+                    self.assertEqual(board.title, "Locked Board")
+                    self.assertEqual(column.title, "Todo")
+                    self.assertEqual(task.getTaskData()["text"], "Original")
+                    self.assertTrue(task.getViewer().isEnabled())
+                finally:
+                    panel.shutdownForClose(timeout_ms=1000)
+                    panel.deleteLater()
+
+    def test_markdown_viewer_remains_interactive_and_double_click_edits(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            app = _DummyApp(temp_dir)
+            with patch.object(KanbanApp, "loadBoards", lambda self: None):
+                panel = KanbanApp(parent=None, app=app, directory=temp_dir)
+                try:
+                    panel.addBoard(
+                        "Board",
+                        board_payload={
+                            "board_name": "Board",
+                            "board_id": "board",
+                            "columns": [{"column_name": "Todo", "tasks": [{"text": "Double click me"}]}],
+                        },
+                    )
+                    task = panel.bui_man.boards[0].getColumnsWidgets()[0].getTasksWidgets()[0]
+                    panel.show()
+                    QApplication.processEvents()
+                    viewer = task.getViewer()
+                    QTest.mouseMove(viewer.viewport())
+                    self.assertTrue(viewer.isEnabled())
+                    QTest.mouseDClick(viewer.viewport(), Qt.LeftButton)
+                    QApplication.processEvents()
+                    self.assertTrue(task.wgtMarkdownStackedWidget().isEditor())
+                finally:
+                    panel.shutdownForClose(timeout_ms=1000)
+                    panel.deleteLater()
+
+    def test_category_delete_does_not_remove_data_when_flush_fails(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            app = _DummyApp(temp_dir)
+            with patch.object(MainWindow, "initCategoryBtnsUi", lambda self: None), patch.object(
+                MainWindow, "initBackupService", lambda self: None
+            ):
+                window = MainWindow(parent=None, app=app)
+                try:
+                    window.categories = ["Alpha", "Beta"]
+                    target_path = window.getCategoryPath("Alpha")
+                    os.makedirs(target_path)
+                    panel = MagicMock()
+                    panel.flushPendingSaves.return_value = False
+                    window.right_panels = {"Alpha": panel}
+                    with patch("ui.MainWindow.confirmBox", return_value=True), patch("ui.MainWindow.errorBox"):
+                        window.deleteCategory("Alpha")
+                    self.assertTrue(os.path.isdir(target_path))
+                    self.assertIn("Alpha", window.right_panels)
+                    panel.shutdownForClose.assert_not_called()
+                finally:
+                    window.close()
+                    window.deleteLater()
+
     def test_loaded_boards_are_processed_one_at_a_time_as_collapsed_shells(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             app = _DummyApp(temp_dir)
@@ -1203,6 +1367,67 @@ class UiLayoutTests(unittest.TestCase):
                 finally:
                     panel.shutdownForClose(timeout_ms=1000)
                     panel.deleteLater()
+
+    def test_large_board_hydration_caches_column_type_resolution(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            app = _DummyApp(temp_dir)
+            board = CollapsibleKanbanBoard(
+                "Board",
+                None,
+                app,
+                column_data=[{"column_name": "Todo", "tasks": []}],
+            )
+            try:
+                column = board.getColumnsWidgets()[0]
+                board._resolved_column_type_cache.clear()
+                with patch(
+                    "ui.KanbanBoard.getResolvedColumnTypeEntry",
+                    wraps=getResolvedColumnTypeEntry,
+                ) as resolve:
+                    column.getAccentColor()
+                    column.getAccentColor()
+                self.assertEqual(resolve.call_count, 1)
+            finally:
+                board.deleteLater()
+
+    def test_task_reindex_updates_positions_without_rerendering_cards(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            app = _DummyApp(temp_dir)
+            board = CollapsibleKanbanBoard(
+                "Board",
+                None,
+                app,
+                column_data=[
+                    {
+                        "column_name": "Todo",
+                        "tasks": [{"text": "One"}, {"text": "Two"}],
+                    }
+                ],
+            )
+            try:
+                column = board.getColumnsWidgets()[0]
+                tasks = column.getTasksWidgets()
+                for task in tasks:
+                    task.setTaskData = MagicMock(wraps=task.setTaskData)
+
+                column._reindexTasks()
+
+                self.assertEqual([task.getData()["position"] for task in tasks], [0, 1])
+                self.assertTrue(all(task.setTaskData.call_count == 0 for task in tasks))
+            finally:
+                board.deleteLater()
+
+    def test_card_surface_style_is_not_reapplied_when_unchanged(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            app = _DummyApp(temp_dir)
+            task = DraggableTask({"text": "Card"}, None, app=app)
+            try:
+                viewer = task.getViewer()
+                with patch.object(viewer, "setStyleSheet") as set_style:
+                    task.wgtMarkdownStackedWidget().applySurfaceStyle(app.getMenuScale())
+                set_style.assert_not_called()
+            finally:
+                task.deleteLater()
 
     def test_user_interaction_resets_idle_hydration_quiet_timer(self):
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -1506,6 +1731,32 @@ class UiLayoutTests(unittest.TestCase):
             finally:
                 dialog.close()
                 dialog.deleteLater()
+
+    def test_visual_system_uses_one_column_accent_and_themed_settings_shell(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            dummy_app = _DummyApp(temp_dir)
+            dialog = SettingsDialog(dummy_app)
+            try:
+                self.assertIn("QTabWidget::pane", dialog.styleSheet())
+                self.assertIn("QDialog", getSettingsDialogStyle(1.0))
+                self.assertNotIn("border-left: 4px", getColumnFrameStyle("Todo", 1.0, accent_color="#cd5c5c"))
+                self.assertIn('actionRole="danger"', getColumnMenuBarStyle(1.0, "#cd5c5c"))
+                self.assertNotIn("Consolas", getTaskMetadataChipStyle(1.0, "tag"))
+                self.assertNotIn("#cd5c5c", getTaskCardStyle(1.0, accent_color="#cd5c5c"))
+            finally:
+                dialog.close()
+                dialog.deleteLater()
+
+    def test_column_title_preserves_its_entered_case(self):
+        host = QWidget()
+        title = Title(host, "In Progress", name="column")
+        try:
+            self.assertEqual(title.getViewer().text(), "In Progress")
+            title.setText("Needs Review")
+            self.assertEqual(title.getViewer().text(), "Needs Review")
+        finally:
+            title.deleteLater()
+            host.deleteLater()
 
     def test_settings_dialog_workspace_tab_reflects_backup_directory(self):
         with tempfile.TemporaryDirectory() as temp_dir:

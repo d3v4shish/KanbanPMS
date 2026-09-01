@@ -48,6 +48,7 @@ from .const import (
     clampUiFontScale,
     getAccentColorOptions,
     getColorDialogStyle,
+    getSettingsDialogStyle,
     getPopupMenuStyle,
     getStylePresetOptions,
     getTaskEditorInputStyle,
@@ -341,6 +342,7 @@ class SettingsDialog(QDialog):
 
     def applyStyles(self):
         scale = self.app.getMenuScale()
+        self.setStyleSheet(getSettingsDialogStyle(scale))
         button_style = getTopToolbarButtonStyle(scale)
         input_style = getTaskEditorInputStyle(scale)
         popup_style = getPopupMenuStyle(scale)
@@ -418,11 +420,11 @@ class SettingsDialog(QDialog):
         color = self.app.getUiTextColor() or DEFAULT_UI_TEXT_COLOR
         display = color or "Theme Default"
         self.btn_text_color.setText(display)
-        preview = color or "#808080"
-        text_color = "#111111" if QColor(preview).lightness() > 140 else "#f6f6f6"
+        preview = color or UI_COLORS["surface_alt_bg"]
+        text_color = "#111111" if color and QColor(preview).lightness() > 140 else UI_COLORS["text_primary"]
         radius = getUiRadii(self.app.getMenuScale())["small"]
         self.btn_text_color.setStyleSheet(
-            f"background-color: {preview}; color: {text_color}; border: 1px solid {preview}; border-radius: {radius}px; padding: 6px 10px;"
+            f"background-color: {preview}; color: {text_color}; border: 1px solid {UI_COLORS['border_strong'] if not color else preview}; border-radius: {radius}px; padding: 6px 10px;"
         )
 
     def _refreshWorkspaceTab(self):

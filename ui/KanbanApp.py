@@ -362,6 +362,9 @@ class KanbanApp(QWidget):
         self._save_status_interactive = False
         self._save_status_show_retry = False
         self._save_status_tooltip = ""
+        self._save_status_text = ""
+        self._backup_status_text = ""
+        self._compact_layout = False
         self._backup_status_snapshot = self.app.getBackupStatus()
         self._is_shutting_down = False
         self._is_loading = False
@@ -710,10 +713,20 @@ class KanbanApp(QWidget):
         self.toolbar_row_host = QWidget(self)
         self.toolbar_row_host.setObjectName("kanban-toolbar-row")
         self.toolbar_row_host.setAttribute(Qt.WA_StyledBackground, True)
+        self.toolbar_rows_layout = QVBoxLayout()
+        self.toolbar_rows_layout.setContentsMargins(10, 8, 10, 8)
+        self.toolbar_rows_layout.setSpacing(6)
         self.layout_top_btns = QHBoxLayout()
-        self.layout_top_btns.setContentsMargins(10, 8, 10, 8)
+        self.layout_top_btns.setContentsMargins(0, 0, 0, 0)
         self.layout_top_btns.setSpacing(8)
-        self.toolbar_row_host.setLayout(self.layout_top_btns)
+        self.toolbar_secondary_host = QWidget(self.toolbar_row_host)
+        self.layout_top_secondary = QHBoxLayout()
+        self.layout_top_secondary.setContentsMargins(0, 0, 0, 0)
+        self.layout_top_secondary.setSpacing(8)
+        self.toolbar_secondary_host.setLayout(self.layout_top_secondary)
+        self.toolbar_rows_layout.addLayout(self.layout_top_btns)
+        self.toolbar_rows_layout.addWidget(self.toolbar_secondary_host)
+        self.toolbar_row_host.setLayout(self.toolbar_rows_layout)
 
         self.input_search = QLineEdit()
         self.btn_add_board_toolbar = self.createToolbarIconButton("Add Board", "add")
@@ -739,10 +752,6 @@ class KanbanApp(QWidget):
         self.undo_banner_layout.addWidget(self.undo_banner_label)
         self.undo_banner_layout.addWidget(self.undo_banner_button)
         self.undo_banner.hide()
-        self.layout_top_btns.addWidget(self.input_search, 1)
-        self.layout_top_btns.addWidget(self.btn_add_board_toolbar)
-        self.layout_top_btns.addWidget(self.btn_expand_all_toolbar)
-        self.layout_top_btns.addWidget(self.btn_collapse_all_toolbar)
         self.input_search.setPlaceholderText("Search boards, columns, cards")
         self.cmb_priority_filter.addItem("Priority: All", "")
         self.cmb_priority_filter.addItem("Priority: Low", "low")
@@ -754,13 +763,7 @@ class KanbanApp(QWidget):
         self.cmb_due_filter.addItem("Due: Today", "today")
         self.cmb_due_filter.addItem("Due: Upcoming", "upcoming")
         self.cmb_due_filter.addItem("Due: None", "none")
-        self.layout_top_btns.addWidget(self.cmb_priority_filter)
-        self.layout_top_btns.addWidget(self.cmb_due_filter)
-        self.layout_top_btns.addWidget(self.lbl_save_status)
-        self.layout_top_btns.addWidget(self.btn_retry_save)
-        self.layout_top_btns.addWidget(self.lbl_backup_status)
-        self.layout_top_btns.addSpacing(10)
-        self.layout_top_btns.addWidget(self.undo_banner)
+        self._populateToolbarRows(compact=False)
         self.btn_retry_save.setVisible(False)
         self.btn_retry_save.setText("")
         self.btn_retry_save.setProperty("appIconName", "refresh")
@@ -768,6 +771,56 @@ class KanbanApp(QWidget):
         self.btn_retry_save.setCursor(Qt.PointingHandCursor)
         self.main_layout.addWidget(self.menu_row_host)
         self.main_layout.addWidget(self.toolbar_row_host)
+
+    @staticmethod
+    def _clearToolbarLayout(layout):
+        while layout.count():
+            layout.takeAt(0)
+
+    def _populateToolbarRows(self, compact):
+        self._clearToolbarLayout(self.layout_top_btns)
+        self._clearToolbarLayout(self.layout_top_secondary)
+        primary_widgets = (
+            self.input_search,
+            self.btn_add_board_toolbar,
+            self.btn_expand_all_toolbar,
+            self.btn_collapse_all_toolbar,
+        )
+        secondary_widgets = (
+            self.cmb_priority_filter,
+            self.cmb_due_filter,
+            self.lbl_save_status,
+            self.btn_retry_save,
+            self.lbl_backup_status,
+            self.undo_banner,
+        )
+        for index, widget in enumerate(primary_widgets):
+            self.layout_top_btns.addWidget(widget, 1 if index == 0 else 0)
+        if compact:
+            for index, widget in enumerate(secondary_widgets):
+                self.layout_top_secondary.addWidget(widget, 1 if index < 2 else 0)
+            self.layout_top_secondary.setSpacing(6)
+        else:
+            for widget in secondary_widgets:
+                self.layout_top_btns.addWidget(widget)
+            self.layout_top_secondary.setSpacing(0)
+        self.toolbar_secondary_host.setVisible(bool(compact))
+
+    def isCompactLayout(self):
+        return self._compact_layout
+
+    def setCompactLayout(self, compact):
+        compact = bool(compact)
+        if compact == self._compact_layout:
+            return
+        self._compact_layout = compact
+        self._populateToolbarRows(compact)
+        self._applyResponsiveStatusText()
+        boards = getattr(getattr(self, "bui_man", None), "boards", [])
+        for board in boards:
+            if hasattr(board, "setCompactLayout"):
+                board.setCompactLayout(compact)
+        self.updateGeometry()
 
     def initButtonsHandlers(self):
         self.action_add_board.triggered.connect(self.addBoard)
@@ -833,6 +886,7 @@ class KanbanApp(QWidget):
         self.scroll_content = QWidget()
         self.scroll_layout  = QVBoxLayout(self.scroll_content)
         self.scroll_area.setWidgetResizable(True)
+        self.scroll_area.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.scroll_layout.setSpacing(5)
         self.scroll_layout.setAlignment(Qt.AlignTop)
         self.scroll_area.setWidget(self.scroll_content)
@@ -1489,6 +1543,10 @@ class KanbanApp(QWidget):
             start_collapsed=start_collapsed,
         )
         self.bui_man.addBoard(board)
+        if hasattr(board, "setCompactLayout"):
+            board.setCompactLayout(self._compact_layout)
+        if hasattr(board, "applyReadOnlyState"):
+            board.applyReadOnlyState(self.read_only_mode)
         board.setShowArchived(self.action_show_archived.isChecked())
         if hasattr(board, "setSearchFilters"):
             board.setSearchFilters(
@@ -1742,6 +1800,14 @@ class KanbanApp(QWidget):
         metrics = getMenuMetrics(scale)
         self.menu_row_layout.setSpacing(max(6, int(round(8 * scale))))
         self.layout_top_btns.setSpacing(max(6, int(round(8 * scale))))
+        self.layout_top_secondary.setSpacing(max(6, int(round(8 * scale))))
+        self.toolbar_rows_layout.setContentsMargins(
+            max(8, int(round(10 * scale))),
+            max(6, int(round(8 * scale))),
+            max(8, int(round(10 * scale))),
+            max(6, int(round(8 * scale))),
+        )
+        self.toolbar_rows_layout.setSpacing(max(4, int(round(6 * scale))))
         self.menu_row_host.setStyleSheet(getMenuStripContainerStyle(scale))
         self.toolbar_row_host.setStyleSheet(getMenuStripContainerStyle(scale))
         for menu_button in (
@@ -1774,13 +1840,14 @@ class KanbanApp(QWidget):
             self.btn_collapse_all_toolbar,
             self.btn_retry_save,
         ):
-            button.setStyleSheet(getIconToolbarButtonStyle(scale))
+            emphasized = button is self.btn_add_board_toolbar
+            button.setStyleSheet(getIconToolbarButtonStyle(scale, emphasized=emphasized))
             button.setFixedSize(icon_button_size, icon_button_size)
             applyIcon(
                 button,
                 button.property("appIconName"),
                 icon_size,
-                color=getIconTint(),
+                color=getIconTint(role="primary" if emphasized else "default", emphasized=emphasized),
             )
         self.layout_top_btns.setSpacing(max(6, int(round(8 * scale))))
         self.input_search.setStyleSheet(getToolbarInputStyle(scale))
@@ -1808,6 +1875,7 @@ class KanbanApp(QWidget):
             tooltip=self._save_status_tooltip,
         )
         self.applyBackupStatus(self._backup_status_snapshot)
+        self._applyResponsiveStatusText()
         for board in self.bui_man.boards:
             board.applyMenuScale(scale)
             board.setShowArchived(self.action_show_archived.isChecked())
@@ -1857,6 +1925,9 @@ class KanbanApp(QWidget):
             action.setEnabled(not self.read_only_mode)
         if hasattr(self, "btn_add_board_toolbar"):
             self.btn_add_board_toolbar.setEnabled(not self.read_only_mode)
+        for board in getattr(getattr(self, "bui_man", None), "boards", []):
+            if hasattr(board, "applyReadOnlyState"):
+                board.applyReadOnlyState(self.read_only_mode)
         if self.read_only_mode:
             self.setSaveStatus(
                 "Read-only lock active",
@@ -2366,21 +2437,45 @@ class KanbanApp(QWidget):
             tooltip="Click for lock details and force-unlock options.",
         )
 
+    def _applyResponsiveStatusText(self):
+        if not hasattr(self, "lbl_save_status"):
+            return
+        save_text = str(self._save_status_text or self._last_save_status or "")
+        backup_text = str(self._backup_status_text or "")
+        if self._compact_layout:
+            save_width = max(86, int(round(112 * self.app.getMenuScale())))
+            backup_width = max(100, int(round(132 * self.app.getMenuScale())))
+            self.lbl_save_status.setMaximumWidth(save_width)
+            self.lbl_backup_status.setMaximumWidth(backup_width)
+            self.lbl_save_status.setText(
+                self.lbl_save_status.fontMetrics().elidedText(save_text, Qt.ElideRight, save_width)
+            )
+            self.lbl_backup_status.setText(
+                self.lbl_backup_status.fontMetrics().elidedText(backup_text, Qt.ElideRight, backup_width)
+            )
+            self.lbl_save_status.setToolTip(self._save_status_tooltip or save_text)
+        else:
+            self.lbl_save_status.setMaximumWidth(16777215)
+            self.lbl_backup_status.setMaximumWidth(16777215)
+            self.lbl_save_status.setText(save_text)
+            self.lbl_backup_status.setText(backup_text)
+            self.lbl_save_status.setToolTip(self._save_status_tooltip)
+
     def setSaveStatus(self, text, failed=False, show_retry=None, interactive=False, tooltip=""):
         self._last_save_status = text
+        self._save_status_text = str(text or "")
         self._save_status_failed = bool(failed)
         self._save_status_interactive = bool(interactive)
         self._save_status_show_retry = bool(show_retry) if show_retry is not None else bool(failed and not interactive)
         self._save_status_tooltip = str(tooltip or "")
-        self.lbl_save_status.setText(text)
         color = UI_COLORS["danger"] if failed else UI_COLORS["text_secondary"]
         decoration = "underline" if interactive else "none"
         self.lbl_save_status.setInteractive(interactive)
-        self.lbl_save_status.setToolTip(self._save_status_tooltip)
         self.lbl_save_status.setStyleSheet(
             f"color: {color}; font-size: {max(10, getMenuMetrics(self.app.getMenuScale())['toolbar_font'] - 1)}px; font-weight: 600; padding: 0px 6px; text-decoration: {decoration};"
         )
         self.btn_retry_save.setVisible(self._save_status_show_retry)
+        self._applyResponsiveStatusText()
 
     def _formatBackupTime(self, timestamp, include_date=False):
         if timestamp in (None, ""):
@@ -2429,11 +2524,12 @@ class KanbanApp(QWidget):
         else:
             text = "Backup pending"
             color = UI_COLORS["text_secondary"]
-        self.lbl_backup_status.setText(text)
+        self._backup_status_text = text
         self.lbl_backup_status.setToolTip(self._buildBackupTooltip(self._backup_status_snapshot))
         self.lbl_backup_status.setStyleSheet(
             f"color: {color}; font-size: {max(10, getMenuMetrics(self.app.getMenuScale())['toolbar_font'] - 1)}px; font-weight: 600; padding: 0px 6px;"
         )
+        self._applyResponsiveStatusText()
 
     def retrySave(self):
         self.setSaveStatus("Retrying save...")

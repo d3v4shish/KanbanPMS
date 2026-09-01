@@ -110,6 +110,7 @@ class KanbanBoardTitleBar(QWidget):
         super().__init__(parent)
         setWidgetName(self, NAME_BOARDTITLEBAR)
         self.title = title
+        self._compact_layout = False
         self.initUi()
         self.initHandler()
 
@@ -129,6 +130,7 @@ class KanbanBoardTitleBar(QWidget):
         )
         self.title_edit = Title(self, text=self.title, name="board")
         self.title_edit.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.title_edit.setMinimumWidth(0)
         self.title_edit.getViewer().setToolTip("Click to collapse or expand. Double-click to rename this board.")
         self.title_edit.getEditor().setToolTip("Rename board. Press Enter or click away to save.")
 
@@ -169,6 +171,8 @@ class KanbanBoardTitleBar(QWidget):
         self.menu_button = KanbanBoardMenuButton(self)
         self.menu = QMenu(self)
         self.action_pin = QAction("Pin Board", self)
+        self.action_move_up = QAction("Move Board Up", self)
+        self.action_move_down = QAction("Move Board Down", self)
         self.action_duplicate = QAction("Duplicate Board", self)
         self.action_column_types = QAction("Column Types...", self)
         self.action_move_category = QAction("Move To Category...", self)
@@ -178,6 +182,8 @@ class KanbanBoardTitleBar(QWidget):
         self.action_save_template = QAction("Save As Template", self)
         self.action_delete = QAction("Delete Board", self)
         self.menu.addAction(self.action_pin)
+        self.menu.addAction(self.action_move_up)
+        self.menu.addAction(self.action_move_down)
         self.menu.addSeparator()
         self.menu.addAction(self.action_duplicate)
         self.menu.addAction(self.action_column_types)
@@ -272,6 +278,14 @@ class KanbanBoardTitleBar(QWidget):
         self.button_layout.setSpacing(max(4, int(round(4 * clampMenuScale(scale)))))
         self.menu.setStyleSheet(getPopupMenuStyle(scale))
 
+    def setCompactLayout(self, compact):
+        self._compact_layout = bool(compact)
+        self.btn_move_up.setVisible(not self._compact_layout)
+        self.btn_move_down.setVisible(not self._compact_layout)
+        self.title_edit.setMinimumWidth(0)
+        self.layout.activate()
+        self.updateGeometry()
+
     def applyBoardTitleTypography(self, scale):
         metrics = getMenuMetrics(scale)
         scale = clampMenuScale(scale)
@@ -349,9 +363,11 @@ class KanbanBoardTitleBar(QWidget):
 
     def moveUpHandler(self, handler):
         self.btn_move_up.clicked.connect(handler)
+        self.action_move_up.triggered.connect(handler)
 
     def moveDownHandler(self, handler):
         self.btn_move_down.clicked.connect(handler)
+        self.action_move_down.triggered.connect(handler)
 
     def setArchiveState(self, archived):
         is_archived = bool(archived)
@@ -379,6 +395,27 @@ class KanbanBoardTitleBar(QWidget):
             return
         self.btn_move_up.setToolTip("Move Board Up" if move_up_enabled else "Already at top of this pin group")
         self.btn_move_down.setToolTip("Move Board Down" if move_down_enabled else "Already at bottom of this pin group")
+
+    def setReadOnlyState(self, read_only):
+        read_only = bool(read_only)
+        self.title_edit.setEditingEnabled(not read_only)
+        self.btn_add_column.setEnabled(not read_only)
+        self.btn_delete.setEnabled(not read_only)
+        self.btn_move_up.setEnabled(not read_only)
+        self.btn_move_down.setEnabled(not read_only)
+        for action in (
+            self.action_pin,
+            self.action_move_up,
+            self.action_move_down,
+            self.action_duplicate,
+            self.action_column_types,
+            self.action_move_category,
+            self.action_archive,
+            self.action_restore,
+            self.action_save_template,
+            self.action_delete,
+        ):
+            action.setEnabled(not read_only)
 
 
 class CollapsibleKanbanBoard(QWidget):
@@ -487,9 +524,11 @@ class CollapsibleKanbanBoard(QWidget):
         self._last_summary_signature = None
         self._summary_cache = {}
         self._task_metadata_cache = {}
+        self._resolved_column_type_cache = {}
         self._search_forced_header_only = False
         self._user_collapsed = False
         self.show_archived = False
+        self._compact_layout = False
         self._derived_state_refresh_pending = False
         self._derived_state_timer = QTimer(self)
         self._derived_state_timer.setSingleShot(True)
@@ -539,6 +578,10 @@ class CollapsibleKanbanBoard(QWidget):
             self.title_bar.update()
 
     def setTitle(self, title):
+        if not self.ensureWritableForInteraction("board rename"):
+            if hasattr(self, "title_bar"):
+                self.title_bar.title_edit.setText(self.title)
+            return False
         title = str(title).strip()
         if not title:
             raise ValueError("Board title cannot be empty.")
@@ -560,6 +603,7 @@ class CollapsibleKanbanBoard(QWidget):
             parent_app.bui_man.noteBoardTitleChanged(old_title, self.title)
         self.markDirty()
         self.refreshDerivedState()
+        return True
 
     def initSaver(self):
         if self.saver:
@@ -603,6 +647,7 @@ class CollapsibleKanbanBoard(QWidget):
     def _invalidateDerivedCaches(self):
         self._summary_cache = {}
         self._task_metadata_cache = {}
+        self._resolved_column_type_cache = {}
         self._last_filter_signature = None
 
     def _getOwningPanel(self):
@@ -612,6 +657,22 @@ class CollapsibleKanbanBoard(QWidget):
                 return parent
             parent = parent.parentWidget()
         return None
+
+    def ensureWritableForInteraction(self, action_name="board change"):
+        panel = self._getOwningPanel()
+        if panel and hasattr(panel, "ensureWritable"):
+            return bool(panel.ensureWritable(action_name))
+        return True
+
+    def applyReadOnlyState(self, read_only=None):
+        if read_only is None:
+            panel = self._getOwningPanel()
+            read_only = bool(getattr(panel, "read_only_mode", False))
+        if hasattr(self, "title_bar"):
+            self.title_bar.setReadOnlyState(read_only)
+        for column in self.getColumnsWidgets():
+            if hasattr(column, "applyReadOnlyState"):
+                column.applyReadOnlyState(read_only)
 
     def _setHydrationState(self, state):
         normalized = str(state or self.HYDRATION_LOADED).strip().lower()
@@ -967,7 +1028,13 @@ class CollapsibleKanbanBoard(QWidget):
         else:
             title = str(column or "")
             explicit_type = ""
-        return getResolvedColumnTypeEntry(title, explicit_type, self.getColumnTypeCatalog())
+        key = (str(title), str(explicit_type))
+        cached = self._resolved_column_type_cache.get(key)
+        if cached is not None:
+            return cached
+        resolved = getResolvedColumnTypeEntry(title, explicit_type, self.column_type_catalog)
+        self._resolved_column_type_cache[key] = resolved
+        return resolved
 
     def refreshColumnTypePresentation(self):
         for column in getattr(self, "columns", []):
@@ -1219,6 +1286,12 @@ class CollapsibleKanbanBoard(QWidget):
                 column.setShowArchived(self.show_archived)
         self._scheduleLayoutRefresh()
 
+    def setCompactLayout(self, compact):
+        self._compact_layout = bool(compact)
+        if hasattr(self, "title_bar"):
+            self.title_bar.setCompactLayout(self._compact_layout)
+        self._scheduleLayoutRefresh()
+
     def applyCardFontScale(self, scale):
         for column in self.columns:
             if hasattr(column, "applyCardFontScale"):
@@ -1271,6 +1344,9 @@ class CollapsibleKanbanBoard(QWidget):
             column.index_in_parent_layout = int(column_position)
         column.saveData.connect(self.markDirty)
         self.addColumnToUi(column)
+        column.applyReadOnlyState(
+            bool(getattr(self._getOwningPanel(), "read_only_mode", False))
+        )
         if hasattr(column, "applyCardFontScale"):
             column.applyCardFontScale(self.app.getCardFontScale())
         if self._bulk_update_depth == 0:
@@ -1279,6 +1355,8 @@ class CollapsibleKanbanBoard(QWidget):
         return column
 
     def add_column(self, title="New Column", tasks=None, column_id=None, column_position=None, accent_color="", column_type=""):
+        if not self.ensureWritableForInteraction("column creation"):
+            return None
         if not self.ensureHydratedForInteraction("column creation"):
             return None
         return self._createColumnWidget(
@@ -1291,6 +1369,8 @@ class CollapsibleKanbanBoard(QWidget):
         )
 
     def remove_column(self, column):
+        if not self.ensureWritableForInteraction("column deletion"):
+            return
         if not confirmBox(
             f"Delete Column: {column.title}",
             "This will permanently delete the column and all cards in it.",
@@ -1370,6 +1450,8 @@ class CollapsibleKanbanBoard(QWidget):
             self.title_bar.setArchiveState(self.archived)
 
     def setPinnedState(self, pinned):
+        if not self.ensureWritableForInteraction("board pinning"):
+            return False
         normalized = bool(pinned)
         if self.pinned == normalized:
             return
@@ -1378,8 +1460,11 @@ class CollapsibleKanbanBoard(QWidget):
         if hasattr(self, "title_bar") and self.title_bar:
             self.title_bar.setPinnedState(self.pinned)
         self.markDirty()
+        return True
 
     def applyColumnTypeConfiguration(self, column_type_catalog_overrides, column_type_overrides):
+        if not self.ensureWritableForInteraction("column type editing"):
+            return False
         normalized_catalog_overrides = normalizeColumnTypeCatalogOverrides(column_type_catalog_overrides)
         resolved_catalog = mergeColumnTypeCatalogs(
             self.global_column_type_catalog,
@@ -1412,8 +1497,11 @@ class CollapsibleKanbanBoard(QWidget):
         finally:
             self.endBulkUpdate()
         self.markDirty()
+        return True
 
     def openColumnTypesDialog(self):
+        if not self.ensureWritableForInteraction("column type editing"):
+            return
         if not self.ensureHydratedForInteraction("column type editing"):
             return
         from .dialogs import BoardColumnTypesDialog

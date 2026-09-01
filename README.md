@@ -90,6 +90,16 @@ python scripts/build_pyqt_bundle.py
 
 PyInstaller output is written under `dist/pyqt/<platform>/`.
 
+On Debian/Ubuntu, build a locally installable package with:
+
+```bash
+python -m pip install -r requirements.txt -r requirements-build.txt
+python scripts/build_linux_installer.py
+sudo dpkg -i dist/linux/kanbanpms_*.deb
+```
+
+The package installs the `kanbanpms` command and a desktop launcher.
+
 On Windows, an installer can be built after the PyInstaller bundle is available:
 
 ```powershell
