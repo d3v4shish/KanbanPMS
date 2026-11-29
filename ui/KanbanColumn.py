@@ -1,5 +1,5 @@
 from PyQt5.QtWidgets import (
-    QWidget, QPushButton, QFrame, QSizePolicy, QLabel, QMenu, QWidgetAction, QGridLayout
+    QWidget, QToolButton, QPushButton, QFrame, QSizePolicy, QLabel, QMenu, QWidgetAction, QGridLayout
 )
 from PyQt5.QtCore import pyqtSignal, Qt, QPoint
 
@@ -109,17 +109,32 @@ class KanbanColumnMenuBar(QWidget):
         self.title_label.getViewer().setToolTip("Double-click to rename this column.")
         self.title_label.getEditor().setToolTip("Rename column. Press Enter or click away to save.")
         self.accent_picker = ColumnAccentPicker(self)
-        self.delete_button = QPushButton("Delete")
+        self.delete_button = QPushButton("Delete", self)
         self.delete_button.setProperty("actionRole", "danger")
         self.delete_button.setToolTip("Delete this column and its cards.")
-        self.hbox.addWidget(self.title_label)
-        self.hbox.addWidget(self.accent_picker, alignment=Qt.AlignVCenter)
-        self.hbox.addWidget(self.delete_button)
+        self.hbox.addWidget(self.title_label, 1)
+        self.count_label = QLabel("0", self)
+        self.count_label.setToolTip("Visible cards in this column")
+        self.hbox.addWidget(self.count_label)
+        self.more_button = QToolButton(self)
+        self.more_button.setText("⋮")
+        self.more_button.setToolTip("Column actions")
+        self.more_button.setPopupMode(QToolButton.InstantPopup)
+        self.more_menu = QMenu(self.more_button)
+        self.color_action = self.more_menu.addAction("Column color…")
+        self.color_action.triggered.connect(self.accent_picker.showPicker)
+        self.delete_action = self.more_menu.addAction("Delete column…")
+        self.delete_action.triggered.connect(self.delete_button.click)
+        self.more_button.setMenu(self.more_menu)
+        self.accent_picker.hide()
+        self.delete_button.hide()
         if not self.disable_add_task:
-            self.add_task_button = QPushButton("+ Card")
+            self.add_task_button = QPushButton("+")
             self.add_task_button.setProperty("actionRole", "primary")
             self.add_task_button.setToolTip("Add a card to this column.")
             self.hbox.addWidget(self.add_task_button)
+
+        self.hbox.addWidget(self.more_button)
 
     def _effectiveAccentColor(self):
         parent = self.parent()
@@ -153,7 +168,7 @@ class KanbanColumnMenuBar(QWidget):
         self.accent_picker.applyMenuScale(self._current_scale)
         self.delete_button.setMinimumWidth(max(58, int(round(66 * self._current_scale))))
         if hasattr(self, "add_task_button"):
-            self.add_task_button.setMinimumWidth(max(64, int(round(78 * self._current_scale))))
+            self.add_task_button.setFixedWidth(max(26, int(round(28 * self._current_scale))))
 
     def initHandlers(self):
         self.title_label.titleChanged.connect(self.titleChangedHandler)
@@ -169,6 +184,8 @@ class KanbanColumnMenuBar(QWidget):
         self.title_label.setEditingEnabled(not read_only)
         self.accent_picker.setEnabled(not read_only)
         self.delete_button.setEnabled(not read_only)
+        self.delete_action.setEnabled(not read_only)
+        self.color_action.setEnabled(not read_only)
         if hasattr(self, "add_task_button"):
             self.add_task_button.setEnabled(not read_only)
     
@@ -325,7 +342,7 @@ class DroppableColumn(QFrame):
             f"color: {UI_COLORS['text_muted']}; background-color: {UI_COLORS['chip_bg_muted']}; border: 1px solid {UI_COLORS['border']}; border-radius: 10px; padding: 4px 12px; font-size: {max(9, int(round(10 * self._current_scale)))}px; font-family: \"Iosevka\", \"JetBrains Mono\", Consolas, monospace;"
         )
         layout.addWidget(self.empty_state_label, alignment=Qt.AlignCenter)
-        self.empty_state_add_btn = QPushButton("+ Add Card")
+        self.empty_state_add_btn = QPushButton("+ Add Card", container)
         self.empty_state_add_btn.setToolTip("Add the first card to this column.")
         self.empty_state_add_btn.setVisible(self.can_add_tasks)
         self.empty_state_add_btn.setStyleSheet(getTaskActionButtonStyle(self._current_scale))
@@ -340,6 +357,9 @@ class DroppableColumn(QFrame):
 
     def updateEmptyState(self):
         visible_tasks = [task for task in self.getTasksWidgets() if not task.isHidden()]
+        header = self.getMenuBarWidget()
+        if header is not None and hasattr(header, "count_label"):
+            header.count_label.setText(str(len(visible_tasks)))
         should_show = len(visible_tasks) == 0
         if self._empty_state_visible == should_show:
             return

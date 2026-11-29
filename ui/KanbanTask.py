@@ -9,7 +9,8 @@ from PyQt5.QtWidgets import (
     QLineEdit, QComboBox, QCheckBox, QLabel, QApplication, QDateEdit, QFileDialog
 )
 from PyQt5.QtCore import Qt, QSize, QTimer, QEvent, pyqtSignal, QDate
-from PyQt5.QtGui import QDrag, QImage, QPixmap
+from PyQt5.QtGui import QDrag, QImage, QPixmap, QTextCursor, QTextFormat, QTextDocument
+from PyQt5.QtCore import QSignalBlocker, QUrl
 
 from .utils import *
 from .const import *
@@ -209,7 +210,7 @@ class MarkdownViewer(RichTextEdit):
         self.setFrameShape(QFrame.NoFrame)
         self.viewport().setAutoFillBackground(False)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self._last_height = None
         self._surface_style = ""
@@ -267,11 +268,53 @@ class MarkdownViewer(RichTextEdit):
         self._bindDocument(document)
         self.adjustHeight()
 
+    def _fitInlineImages(self, document, viewport_width):
+        """Fit rendered images without changing the stored Markdown or aspect ratio.
+
+        Cache native dimensions on the document image format so widening a column
+        restores the image up to its original size. Never upscale small images.
+        """
+        signature = (id(document), document.revision(), viewport_width)
+        if signature == getattr(self, "_image_fit_signature", None):
+            return
+        guard = QSignalBlocker(document)
+        block = document.begin()
+        while block.isValid():
+            item = block.begin()
+            while not item.atEnd():
+                fragment = item.fragment()
+                if fragment.isValid() and fragment.charFormat().isImageFormat():
+                    fmt = fragment.charFormat().toImageFormat()
+                    key = QTextFormat.UserProperty + 1
+                    original_width = fmt.property(key)
+                    original_height = fmt.property(key + 1)
+                    if not original_width or not original_height:
+                        resource = document.resource(QTextDocument.ImageResource, QUrl(fmt.name()))
+                        original_width = fmt.width() or (resource.width() if hasattr(resource, 'width') else 0)
+                        original_height = fmt.height() or (resource.height() if hasattr(resource, 'height') else 0)
+                    if original_width and original_height:
+                        width = min(float(original_width), max(1, viewport_width - 2 * document.documentMargin()))
+                        height = width * float(original_height) / float(original_width)
+                        if fmt.width() != width or fmt.height() != height:
+                            fmt.setProperty(key, original_width)
+                            fmt.setProperty(key + 1, original_height)
+                            fmt.setWidth(width)
+                            fmt.setHeight(height)
+                            cursor = QTextCursor(document)
+                            cursor.setPosition(fragment.position())
+                            cursor.setPosition(fragment.position() + fragment.length(), QTextCursor.KeepAnchor)
+                            cursor.setCharFormat(fmt)
+                item += 1
+            block = block.next()
+        del guard
+        self._image_fit_signature = (id(document), document.revision(), viewport_width)
+
     def _contentHeight(self):
         if _qtObjectDeleted(self):
             return 30
         document = self.document()
         viewport_width = max(1, self.viewport().width())
+        self._fitInlineImages(document, viewport_width)
         if abs(document.textWidth() - viewport_width) > 1:
             document.setTextWidth(viewport_width)
         frame = self.frameWidth() * 2
@@ -1274,17 +1317,19 @@ class KanbanTaskItem(QWidget):
         metrics = getMenuMetrics(scale)
         card_width = metrics["card_min_width"]
         if width is not None:
-            card_width = max(metrics["card_min_width"], int(width))
+            card_width = max(1, int(width))
         self.setMinimumWidth(card_width)
         self.setMaximumWidth(card_width)
-        self.wgtMarkdownStackedWidget().setMinimumWidth(card_width)
-        self.wgtMarkdownStackedWidget().setMaximumWidth(card_width)
+        margins = self.layout().contentsMargins()
+        content_width = max(1, card_width - margins.left() - margins.right())
+        self.wgtMarkdownStackedWidget().setMinimumWidth(content_width)
+        self.wgtMarkdownStackedWidget().setMaximumWidth(content_width)
         self.metadata_viewer.setMinimumWidth(0)
-        self.metadata_viewer.setMaximumWidth(card_width)
+        self.metadata_viewer.setMaximumWidth(content_width)
         self.metadata_viewer.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
         if self.metadata_editor is not None:
             self.metadata_editor.setMinimumWidth(0)
-            self.metadata_editor.setMaximumWidth(card_width)
+            self.metadata_editor.setMaximumWidth(content_width)
             self.metadata_editor.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
         if self.wgtMarkdownStackedWidget().hasEditor():
             self.getEditor().setLineWrapMode(QTextEdit.WidgetWidth)
@@ -1843,13 +1888,15 @@ class TaskPreviewWidget(QWidget):
         metrics = getMenuMetrics(scale)
         card_width = metrics["card_min_width"]
         if width is not None:
-            card_width = max(metrics["card_min_width"], int(width))
+            card_width = max(1, int(width))
         self.setMinimumWidth(card_width)
         self.setMaximumWidth(card_width)
-        self.viewer.setMinimumWidth(card_width)
-        self.viewer.setMaximumWidth(card_width)
+        margins = self.layout().contentsMargins()
+        content_width = max(1, card_width - margins.left() - margins.right())
+        self.viewer.setMinimumWidth(content_width)
+        self.viewer.setMaximumWidth(content_width)
         self.metadata_viewer.setMinimumWidth(0)
-        self.metadata_viewer.setMaximumWidth(card_width)
+        self.metadata_viewer.setMaximumWidth(content_width)
         self.metadata_viewer.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
         self.viewer.setLineWrapMode(QTextEdit.WidgetWidth)
         self._applyPreparedDocument()

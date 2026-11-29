@@ -1,0 +1,55 @@
+{
+  "scenario": "large_board",
+  "iterations": 3,
+  "fixture_file": "/tmp/kanban-redesign-stage/benchmarks/fixtures/large_board.json",
+  "target": {
+    "category": "Benchmark",
+    "board_name": "Benchmark Large Board"
+  },
+  "runs": {
+    "python": [
+      {
+        "workspace_load_ms": 119,
+        "window_shown_ms": 57,
+        "board_ready_ms": 3723,
+        "workspace": "/tmp/kanbanpms_python_0_974drbja/python_workspace",
+        "category": "Benchmark",
+        "board_name": "Benchmark Large Board",
+        "loaded_category_count": 1,
+        "loaded_board_count": 2,
+        "run_index": 0
+      },
+      {
+        "workspace_load_ms": 118,
+        "window_shown_ms": 56,
+        "board_ready_ms": 3686,
+        "workspace": "/tmp/kanbanpms_python_1_rb73tpy4/python_workspace",
+        "category": "Benchmark",
+        "board_name": "Benchmark Large Board",
+        "loaded_category_count": 1,
+        "loaded_board_count": 2,
+        "run_index": 1
+      },
+      {
+        "workspace_load_ms": 118,
+        "window_shown_ms": 55,
+        "board_ready_ms": 3729,
+        "workspace": "/tmp/kanbanpms_python_2_excbnvts/python_workspace",
+        "category": "Benchmark",
+        "board_name": "Benchmark Large Board",
+        "loaded_category_count": 1,
+        "loaded_board_count": 2,
+        "run_index": 2
+      }
+    ]
+  },
+  "medians": {
+    "python": {
+      "workspace_load_ms": 118,
+      "window_shown_ms": 56,
+      "board_ready_ms": 3723,
+      "loaded_category_count": 1,
+      "loaded_board_count": 2
+    }
+  }
+}

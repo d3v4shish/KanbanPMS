@@ -244,3 +244,68 @@ class UiStyleTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+from ui.const import getAdaptiveColumnWidth
+
+class ColumnFitTests(unittest.TestCase):
+    def tearDown(self):
+        setActiveStylePreset('default')
+
+    def test_five_columns_fit_1080p_and_four_fit_scaled_desktop(self):
+        for preset in ('default', 'compact', 'comfortable', 'lined', 'bento'):
+            setActiveStylePreset(preset)
+            for viewport, count in ((1680, 5), (1280, 4)):
+                width = getAdaptiveColumnWidth(viewport, count, 1.0, 8)
+                self.assertGreaterEqual(width, 280)
+                self.assertLessEqual(count * width + (count - 1) * 8, viewport)
+
+    def test_extra_columns_scroll_at_readable_width(self):
+        width = getAdaptiveColumnWidth(1280, 12, 1.0, 8)
+        self.assertGreaterEqual(width, 280)
+        self.assertGreater(width * 12 + 11 * 8, 1280)
+
+    def test_invalid_or_tiny_viewport_keeps_readable_minimum(self):
+        for viewport in (0, -20, 120):
+            self.assertGreaterEqual(getAdaptiveColumnWidth(viewport, 4, 1.0, 8), 280)
+
+class RenderedContentTests(unittest.TestCase):
+    def test_inline_image_fits_and_restores_aspect_ratio(self):
+        from PyQt5.QtGui import QImage, QTextDocument
+        from PyQt5.QtCore import QUrl
+        from ui.KanbanTask import MarkdownViewer
+        viewer = MarkdownViewer()
+        try:
+            doc = QTextDocument(viewer)
+            image = QImage(800, 400, QImage.Format_RGB32)
+            doc.addResource(QTextDocument.ImageResource, QUrl('example.png'), image)
+            doc.setHtml('<img src="example.png" width="800" height="400">')
+            viewer.setDocument(doc)
+            viewer._fitInlineImages(doc, 208)
+            fmt = doc.begin().begin().fragment().charFormat().toImageFormat()
+            self.assertLessEqual(fmt.width(), 200)
+            self.assertAlmostEqual(fmt.width() / fmt.height(), 2)
+            viewer._fitInlineImages(doc, 1000)
+            fmt = doc.begin().begin().fragment().charFormat().toImageFormat()
+            self.assertEqual(fmt.width(), 800)
+        finally:
+            viewer.deleteLater()
+
+    def test_long_dialog_scrolls_without_hiding_its_action_row(self):
+        from PyQt5.QtWidgets import QVBoxLayout, QLabel, QPushButton, QScrollArea, QApplication
+        from ui.dialogs import ScreenSafeDialog
+        dialog = ScreenSafeDialog()
+        layout = QVBoxLayout(dialog)
+        for index in range(40):
+            layout.addWidget(QLabel(f'Field {index}', dialog))
+        done = QPushButton('Done', dialog)
+        layout.addWidget(done)
+        try:
+            dialog.show()
+            QApplication.processEvents()
+            self.assertTrue(dialog.findChildren(QScrollArea))
+            self.assertIs(done.parent(), dialog)
+            self.assertLessEqual(done.geometry().bottom(), dialog.height())
+        finally:
+            dialog.close()
+            dialog.deleteLater()

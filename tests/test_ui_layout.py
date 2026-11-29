@@ -512,6 +512,7 @@ class UiLayoutTests(unittest.TestCase):
                     QApplication.processEvents()
                     self.assertTrue(window.isCompactLayout())
                     self.assertFalse(window.splitter.left_visible)
+                    self.assertEqual(window.splitter.sizes()[0], 0)
                     window.toggleSidebar()
                     self.assertTrue(window.splitter.left_visible)
                     window.applyResponsiveLayout(1300)
@@ -521,6 +522,21 @@ class UiLayoutTests(unittest.TestCase):
                     window.close()
                     window.deleteLater()
 
+    def test_pending_onboarding_retry_is_cancelled_with_window(self):
+        from PyQt5.QtCore import QCoreApplication
+        with tempfile.TemporaryDirectory() as temp_dir:
+            app = _DummyApp(temp_dir)
+            with patch.object(KanbanApp, "loadBoards", lambda self: None), patch.object(
+                MainWindow, "initBackupService", lambda self: None
+            ):
+                window = MainWindow(parent=None, app=app)
+                panel = MagicMock()
+                panel._is_loading = False
+                window.maybeStartOnboardingTour(panel)
+                window.deleteLater()
+                QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+                QTest.qWait(300)
+
     def test_main_window_starts_onboarding_after_loaded_panel_once(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             app = _DummyApp(temp_dir)
@@ -529,7 +545,7 @@ class UiLayoutTests(unittest.TestCase):
             ):
                 window = MainWindow(parent=None, app=app)
                 try:
-                    with patch("ui.MainWindow.QTimer.singleShot", side_effect=lambda _ms, callback: callback()):
+                    with patch("ui.MainWindow.QTimer.singleShot", side_effect=lambda _ms, callback: callback()), patch.object(window, "_scheduleOwnedCallback", side_effect=lambda _ms, callback: callback()):
                         window.show()
                         QApplication.processEvents()
                     panel = window.currentKanbanPanel()
@@ -1540,6 +1556,9 @@ class UiLayoutTests(unittest.TestCase):
                     target_column.applyMenuScale(app.getMenuScale())
                     QApplication.instance().processEvents()
 
+                    margins = task.layout().contentsMargins()
+                    self.assertLessEqual(task.wgtMarkdownStackedWidget().width()
+                                         + margins.left() + margins.right(), task.width())
                     self.assertEqual(width_before, expected_width)
                     self.assertEqual(task.width(), width_before)
                 finally:
@@ -1585,6 +1604,9 @@ class UiLayoutTests(unittest.TestCase):
                     task.updateActionVisibility()
                     QApplication.instance().processEvents()
 
+                    margins = task.layout().contentsMargins()
+                    self.assertLessEqual(task.wgtMarkdownStackedWidget().width()
+                                         + margins.left() + margins.right(), task.width())
                     self.assertEqual(width_before, expected_width)
                     self.assertEqual(task.width(), width_before)
                 finally:

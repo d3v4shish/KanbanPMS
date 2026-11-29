@@ -12,6 +12,7 @@ from PyQt5.QtWidgets import (
     QProgressDialog,
     QStackedWidget,
     QSystemTrayIcon,
+    QScrollArea,
     QVBoxLayout,
     QWidget,
     QInputDialog,
@@ -82,7 +83,14 @@ class CategoryButtons(QWidget):
 
         self.lbl_product = QLabel(APP_NAME.upper())
         self.lbl_categories = QLabel("CATEGORIES")
-        self.buttons_layout = QVBoxLayout()
+        self.category_scroll = QScrollArea(self)
+        self.category_scroll.setWidgetResizable(True)
+        self.category_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.category_scroll.setFrameShape(QScrollArea.NoFrame)
+        self.category_host = QWidget()
+        self.buttons_layout = QVBoxLayout(self.category_host)
+        self.buttons_layout.setAlignment(Qt.AlignTop)
+        self.category_scroll.setWidget(self.category_host)
         self.buttons_layout.setContentsMargins(0, 0, 0, 0)
         self.buttons_layout.setSpacing(6)
 
@@ -102,8 +110,7 @@ class CategoryButtons(QWidget):
 
         self.vbox.addWidget(self.lbl_product)
         self.vbox.addWidget(self.lbl_categories)
-        self.vbox.addLayout(self.buttons_layout)
-        self.vbox.addStretch(1)
+        self.vbox.addWidget(self.category_scroll, 1)
         self.vbox.addWidget(self.lbl_actions)
         self.vbox.addLayout(self.footer_layout)
         self.setLayout(self.vbox)
@@ -261,7 +268,7 @@ class MainWindow(QWidget):
         if screen is None:
             return QRect(0, 0, 1300, 700)
         available = screen.availableGeometry()
-        width = min(1300, max(1, available.width() - 32))
+        width = max(1, available.width() - 32)
         height = min(960, max(1, available.height() - 80))
         return QRect(
             available.x() + max(0, (available.width() - width) // 2),
@@ -275,6 +282,17 @@ class MainWindow(QWidget):
         self.splitter.addWidget(self.wgt_left)
         self.splitter.addWidget(self.right_stack)
         self.splitter.initializeSizes()
+        self.splitter.setStretchFactor(0, 0)
+        self.splitter.setStretchFactor(1, 1)
+        self._sidebar_init_timer = QTimer(self)
+        self._sidebar_init_timer.setSingleShot(True)
+        self._sidebar_init_timer.timeout.connect(self._initializeSidebarWidth)
+        self._sidebar_init_timer.start(0)
+
+    def _initializeSidebarWidth(self):
+        """Apply the initial width after layout, with window-owned timer lifetime."""
+        width = SIDEBAR_OPEN_WIDTH if self.splitter.left_visible else 0
+        self.splitter.setSizes([width, max(1, self.width() - width)])
 
     def isCompactLayout(self):
         return self._compact_layout
@@ -306,7 +324,7 @@ class MainWindow(QWidget):
         self.wgt_left = QWidget()
         self.wgt_left.setLayout(self.left_panel)
         self.wgt_left.setMinimumWidth(SIDEBAR_OPEN_WIDTH)
-        self.wgt_left.setMaximumWidth(SIDEBAR_OPEN_WIDTH + 24)
+        self.wgt_left.setMaximumWidth(320)
         self.wgt_left.setStyleSheet(getSidebarContainerStyle())
 
     def initRight(self):
@@ -451,7 +469,7 @@ class MainWindow(QWidget):
     def handlerButtonClick(self, directory):
         self.right_panel = self.getOrCreatePanel(directory)
         self.right_stack.setCurrentWidget(self.right_panel)
-        QTimer.singleShot(0, lambda panel=self.right_panel: self.maybeStartOnboardingTour(panel))
+        self._scheduleOwnedCallback(0, lambda panel=self.right_panel: self.maybeStartOnboardingTour(panel))
 
     def currentKanbanPanel(self):
         panel = self.right_panel
@@ -529,6 +547,18 @@ class MainWindow(QWidget):
             },
         ]
 
+    def _scheduleOwnedCallback(self, delay_ms, callback):
+        """Cancel a delayed UI callback when this window is destroyed.
+
+        The child timer deletes itself after firing. Unlike a static singleShot
+        with a lambda, its lifetime cannot outlast the wrapped Qt window.
+        """
+        timer = QTimer(self)
+        timer.setSingleShot(True)
+        timer.timeout.connect(callback)
+        timer.timeout.connect(timer.deleteLater)
+        timer.start(delay_ms)
+
     def maybeStartOnboardingTour(self, panel=None):
         if self._onboarding_auto_started or getattr(self, "_suppress_onboarding_tour", False):
             return False
@@ -538,10 +568,10 @@ class MainWindow(QWidget):
         if panel is None or getattr(panel, "_is_loading", False):
             return False
         if not self.isVisible():
-            QTimer.singleShot(150, lambda: self.maybeStartOnboardingTour(panel))
+            self._scheduleOwnedCallback(150, lambda: self.maybeStartOnboardingTour(panel))
             return False
         self._onboarding_auto_started = True
-        QTimer.singleShot(250, lambda: self.startOnboardingTour(manual=False))
+        self._scheduleOwnedCallback(250, lambda: self.startOnboardingTour(manual=False))
         return True
 
     def startOnboardingTour(self, manual=False):
@@ -1081,7 +1111,7 @@ class MainWindow(QWidget):
         metrics = getMenuMetrics(scale)
         width = metrics["sidebar_width"]
         self.wgt_left.setMinimumWidth(width)
-        self.wgt_left.setMaximumWidth(width + 24)
+        self.wgt_left.setMaximumWidth(max(320, width))
         self.splitter.setOpenWidth(width)
         self.wgt_left.setStyleSheet(getSidebarContainerStyle())
         self.right_stack.setStyleSheet(getPanelContainerStyle())

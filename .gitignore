@@ -44,3 +44,6 @@ temp/
 # OS and editor noise
 .DS_Store
 Thumbs.db
+
+# Reconstructible project tooling
+.tools/

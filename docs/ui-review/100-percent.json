@@ -1,0 +1,49 @@
+{
+  "scale": 1.0,
+  "client": [
+    1888,
+    960
+  ],
+  "boards": [
+    {
+      "viewport": 1706,
+      "column_widths": [
+        336,
+        336,
+        336,
+        336,
+        336
+      ],
+      "expanded": true
+    },
+    {
+      "viewport": 1706,
+      "column_widths": [
+        336,
+        336,
+        336,
+        336,
+        336
+      ],
+      "expanded": true
+    },
+    {
+      "viewport": 1706,
+      "column_widths": [
+        336,
+        336,
+        336,
+        336,
+        336
+      ],
+      "expanded": true
+    }
+  ],
+  "screen": [
+    0,
+    0,
+    800,
+    600
+  ],
+  "note": "Offscreen client rendering; desktop decorations not captured."
+}

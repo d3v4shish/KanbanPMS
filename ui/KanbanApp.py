@@ -732,6 +732,17 @@ class KanbanApp(QWidget):
         self.btn_add_board_toolbar = self.createToolbarIconButton("Add Board", "add")
         self.btn_expand_all_toolbar = self.createToolbarIconButton("Expand All Boards", "expand_more")
         self.btn_collapse_all_toolbar = self.createToolbarIconButton("Collapse All Boards", "expand_less")
+        self.toolbar_more = QToolButton(self)
+        self.toolbar_more.setText("⋮")
+        self.toolbar_more.setToolTip("Board display actions")
+        self.toolbar_more.setProperty("appIconName", "more_horiz")
+        self.toolbar_more.setPopupMode(QToolButton.InstantPopup)
+        toolbar_menu = QMenu(self.toolbar_more)
+        toolbar_menu.addAction("Expand all boards", self.btn_expand_all_toolbar.click)
+        toolbar_menu.addAction("Collapse all boards", self.btn_collapse_all_toolbar.click)
+        self.toolbar_more.setMenu(toolbar_menu)
+        self.btn_expand_all_toolbar.hide()
+        self.btn_collapse_all_toolbar.hide()
         self.cmb_priority_filter = QComboBox()
         self.cmb_due_filter = QComboBox()
         self.cmb_priority_filter.setToolTip("Filter visible cards by priority.")
@@ -783,8 +794,7 @@ class KanbanApp(QWidget):
         primary_widgets = (
             self.input_search,
             self.btn_add_board_toolbar,
-            self.btn_expand_all_toolbar,
-            self.btn_collapse_all_toolbar,
+            self.toolbar_more,
         )
         secondary_widgets = (
             self.cmb_priority_filter,
@@ -1836,8 +1846,7 @@ class KanbanApp(QWidget):
         icon_button_size = max(26, metrics["toolbar_height"])
         for button in (
             self.btn_add_board_toolbar,
-            self.btn_expand_all_toolbar,
-            self.btn_collapse_all_toolbar,
+            self.toolbar_more,
             self.btn_retry_save,
         ):
             emphasized = button is self.btn_add_board_toolbar

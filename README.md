@@ -50,11 +50,8 @@ python -m venv .venv
 macOS/Linux:
 
 ```bash
-python3 -m venv .venv
-source .venv/bin/activate
-python -m pip install --upgrade pip
-python -m pip install -r requirements.txt
-python main.py
+./scripts/setup.sh
+.venv/bin/python main.py
 ```
 
 For headless test runs, set `QT_QPA_PLATFORM=offscreen`.
@@ -75,8 +72,8 @@ For headless test runs, set `QT_QPA_PLATFORM=offscreen`.
 ## Tests
 
 ```bash
-python -m compileall main.py common ui tests
-QT_QPA_PLATFORM=offscreen python -m pytest
+.venv/bin/python -m compileall main.py common ui tests
+QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest
 ```
 
 ## Build A Local Bundle
@@ -84,8 +81,8 @@ QT_QPA_PLATFORM=offscreen python -m pytest
 The repository keeps packaging scripts, but generated artifacts stay out of git.
 
 ```bash
-python -m pip install -r requirements.txt -r requirements-build.txt
-python scripts/build_pyqt_bundle.py
+./scripts/setup.sh
+.venv/bin/python scripts/build_pyqt_bundle.py
 ```
 
 PyInstaller output is written under `dist/pyqt/<platform>/`.
@@ -93,8 +90,8 @@ PyInstaller output is written under `dist/pyqt/<platform>/`.
 On Debian/Ubuntu, build a locally installable package with:
 
 ```bash
-python -m pip install -r requirements.txt -r requirements-build.txt
-python scripts/build_linux_installer.py
+./scripts/setup.sh
+.venv/bin/python scripts/build_linux_installer.py
 sudo dpkg -i dist/linux/kanbanpms_*.deb
 ```
 
@@ -122,3 +119,11 @@ Inno Setup 6 must be installed and available on `PATH`, or discoverable through
 ## License
 
 KanbanPMS is released under the MIT License. See `LICENSE`.
+
+## 1080p UI redesign
+
+Development continues on `ui/1080p-revamp` from committed baseline `ffdaf87`.
+The board workflow and full inline Markdown remain. See [PROJECT.md](PROJECT.md)
+for scope, [BUILD.md](BUILD.md) for reproducible setup and populated previews,
+and [TODO.md](TODO.md) for outstanding visual acceptance and release work.
+This branch is not yet a qualified production release.

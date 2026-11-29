@@ -66,3 +66,13 @@ Interpretation note:
 
 - The PyQt app loads the selected category panel lazily.
 - Many-files scenarios exist to validate that lazy category and board loading remains responsive.
+
+## 1080p redesign (2026-11-29)
+
+The window uses logical Qt viewport dimensions, not physical pixels multiplied
+by devicePixelRatio. A resizable category sidebar scrolls independently of the
+vertically scrolling board stack. Each board owns its horizontal column scrolling.
+Column fitting decides how many minimum-280px columns fit before subtracting
+spacing; cards fill the resulting inner column width. Secondary column actions
+live in an overflow menu backed by the existing signals and read-only state.
+Storage, locking, background loading, saving, and backup boundaries are unchanged.

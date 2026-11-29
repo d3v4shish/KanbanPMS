@@ -6,10 +6,12 @@ from PyQt5.QtGui import QColor, QFont
 from PyQt5.QtWidgets import (
     QAbstractItemView,
     QApplication,
+    QScrollArea,
     QCheckBox,
     QColorDialog,
     QComboBox,
     QDialog,
+    QApplication,
     QDialogButtonBox,
     QDoubleSpinBox,
     QFileDialog,
@@ -87,7 +89,30 @@ class AccentColorCombo(QComboBox):
         return str(self.currentData() or "").strip()
 
 
-class SettingsDialog(QDialog):
+class ScreenSafeDialog(QDialog):
+    """Constrain dialog geometry to the current desktop in logical pixels."""
+    def showEvent(self, event):
+        screen = self.screen() or QApplication.primaryScreen()
+        if screen is not None:
+            area = screen.availableGeometry()
+            self.setMaximumSize(max(1, area.width() - 32), max(1, area.height() - 80))
+        if not getattr(self, "_screen_safe_wrapped", False):
+            outer = self.layout()
+            if isinstance(outer, QVBoxLayout) and outer.count() > 1:
+                host = QWidget(self)
+                content = QVBoxLayout(host)
+                while outer.count() > 1:
+                    content.addItem(outer.takeAt(0))
+                scroll = QScrollArea(self)
+                scroll.setWidgetResizable(True)
+                scroll.setFrameShape(QScrollArea.NoFrame)
+                scroll.setWidget(host)
+                outer.insertWidget(0, scroll, 1)
+            self._screen_safe_wrapped = True
+        super().showEvent(event)
+
+
+class SettingsDialog(ScreenSafeDialog):
     def __init__(self, app, parent=None):
         super().__init__(parent)
         self.app = app
@@ -702,7 +727,7 @@ class SettingsDialog(QDialog):
         self._setAdvancedStatus("Reloaded config from disk.")
 
 
-class GlobalColumnTypesDialog(QDialog):
+class GlobalColumnTypesDialog(ScreenSafeDialog):
     def __init__(self, app, parent=None):
         super().__init__(parent)
         self.app = app
@@ -882,7 +907,7 @@ class GlobalColumnTypesDialog(QDialog):
         self.accept()
 
 
-class BoardColumnTypesDialog(QDialog):
+class BoardColumnTypesDialog(ScreenSafeDialog):
     ROW_SOURCE_ROLE = Qt.UserRole
     ROW_INHERITED_ROLE = Qt.UserRole + 1
     ROW_BUILTIN_ROLE = Qt.UserRole + 2

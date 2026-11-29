@@ -3,11 +3,11 @@ from functools import lru_cache
 #
 #
 MINIMUM_SPLITTER_THRESHOLD = 200
-SIDEBAR_OPEN_WIDTH = 144
+SIDEBAR_OPEN_WIDTH = 160
 SIDEBAR_CLOSED_WIDTH = 0
 TARGET_COLUMN_COUNT_1080P = 5
 MAX_EXPANSION_COLUMN_COUNT = 3
-MIN_COLUMN_WIDTH = 300
+MIN_COLUMN_WIDTH = 280
 MIN_CARD_WIDTH = 260
 BOARD_BODY_MIN_HEIGHT = 120
 COMPACT_LAYOUT_MAX_WIDTH = 1180
@@ -729,7 +729,7 @@ def _getMenuMetrics(scale):
         "column_padding_x": max(8, _scaled(12 * scale, spacing_scale)),
         "column_padding_y": max(5, _scaled(7 * scale, spacing_scale)),
         "sidebar_width": max(108, _scaled(SIDEBAR_OPEN_WIDTH * scale, column_width_scale)),
-        "column_min_width": max(188, _scaled((MIN_COLUMN_WIDTH - 16) * scale, column_width_scale)),
+        "column_min_width": max(MIN_COLUMN_WIDTH, _scaled(MIN_COLUMN_WIDTH * scale)),
         "card_min_width": max(170, _scaled((MIN_CARD_WIDTH - 12) * scale, card_width_scale)),
     }
 
@@ -755,11 +755,17 @@ def getAdaptiveColumnWidth(viewport_width, column_count, scale, spacing):
     if column_count <= 0:
         return min_width
 
-    usable_width = max(0, int(viewport_width) - max(0, column_count - 1) * int(spacing))
-    expansion_cap_width = usable_width // max(1, MAX_EXPANSION_COLUMN_COUNT)
-    preferred_width = usable_width // max(1, column_count)
-    preferred_width = max(min_width, preferred_width)
-    return min(preferred_width, max(min_width, expansion_cap_width))
+    # Decide the number of visible columns before subtracting their gaps.
+    # Logical coordinates already account for desktop scaling; never multiply
+    # the viewport by devicePixelRatio a second time.
+    viewport = max(0, int(viewport_width))
+    gap = max(0, int(spacing))
+    fits = max(1, (viewport + gap) // (min_width + gap))
+    visible = min(int(column_count), TARGET_COLUMN_COUNT_1080P, fits)
+    width = max(min_width, (viewport - (visible - 1) * gap) // visible)
+    # A one-column board should not become a screen-wide paragraph.
+    return min(width, max(min_width, viewport // MAX_EXPANSION_COLUMN_COUNT)) if column_count < 3 else width
+
 
 
 @lru_cache(maxsize=32)

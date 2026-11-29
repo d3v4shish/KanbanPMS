@@ -1,0 +1,55 @@
+{
+  "scenario": "large_board",
+  "iterations": 3,
+  "fixture_file": "/tmp/kanbanpms-committed-preview-_d_i92ur/source/benchmarks/fixtures/large_board.json",
+  "target": {
+    "category": "Benchmark",
+    "board_name": "Benchmark Large Board"
+  },
+  "runs": {
+    "python": [
+      {
+        "workspace_load_ms": 113,
+        "window_shown_ms": 52,
+        "board_ready_ms": 3704,
+        "workspace": "/tmp/kanbanpms_python_0_ozut_6qj/python_workspace",
+        "category": "Benchmark",
+        "board_name": "Benchmark Large Board",
+        "loaded_category_count": 1,
+        "loaded_board_count": 2,
+        "run_index": 0
+      },
+      {
+        "workspace_load_ms": 112,
+        "window_shown_ms": 50,
+        "board_ready_ms": 3707,
+        "workspace": "/tmp/kanbanpms_python_1_r3qf54s1/python_workspace",
+        "category": "Benchmark",
+        "board_name": "Benchmark Large Board",
+        "loaded_category_count": 1,
+        "loaded_board_count": 2,
+        "run_index": 1
+      },
+      {
+        "workspace_load_ms": 112,
+        "window_shown_ms": 50,
+        "board_ready_ms": 3712,
+        "workspace": "/tmp/kanbanpms_python_2_3tuqb5fb/python_workspace",
+        "category": "Benchmark",
+        "board_name": "Benchmark Large Board",
+        "loaded_category_count": 1,
+        "loaded_board_count": 2,
+        "run_index": 2
+      }
+    ]
+  },
+  "medians": {
+    "python": {
+      "workspace_load_ms": 112,
+      "window_shown_ms": 50,
+      "board_ready_ms": 3707,
+      "loaded_category_count": 1,
+      "loaded_board_count": 2
+    }
+  }
+}

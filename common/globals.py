@@ -9,7 +9,7 @@ Log = logging.getLogger("kanbanpms")
 # APP DETAILS
 #
 APP_NAME        = "KanbanPMS" # KanbanProductivityManagementSystem
-APP_VERSION     = "0.7.0"
+APP_VERSION     = "0.7.1~ui1080p1"
 CONFIG_FILE     = "config.json"
 STYLES_QSS_FILE = "styles.qss"
 MD_CSS_FILE     = "md.css"
