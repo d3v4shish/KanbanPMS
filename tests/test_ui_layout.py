@@ -1,11 +1,12 @@
+import json
 import os
 import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
 
-from PyQt5.QtCore import QEvent, QRect, QSize, Qt
-from PyQt5.QtGui import QFont, QKeyEvent, QKeySequence
-from PyQt5.QtWidgets import QApplication, QWidget
+from PyQt5.QtCore import QDate, QEvent, QPoint, QPointF, QRect, QSize, Qt, QTimer
+from PyQt5.QtGui import QColor, QFont, QKeyEvent, QKeySequence, QMouseEvent, QPalette
+from PyQt5.QtWidgets import QApplication, QDialogButtonBox, QMessageBox, QPushButton, QScrollArea, QWidget
 from PyQt5.QtTest import QTest
 
 from common import APP_NAME
@@ -15,8 +16,9 @@ from ui.KanbanBoard import CollapsibleKanbanBoard
 from ui.KanbanTask import DraggableTask, TaskPreviewWidget, prepareBoardTaskViews
 from ui.VimiumHints import VimHintOverlay, generateHintCodes
 from ui.CustomWidget import Title
-from ui.const import getColumnFrameStyle, getColumnMenuBarStyle, getSettingsDialogStyle, getTaskCardStyle, getTaskMetadataChipStyle
-from ui.dialogs import GlobalColumnTypesDialog, SettingsDialog
+from ui.const import getColumnFrameStyle, getColumnMenuBarStyle, getResolvedBoardHeadingFontFamily, getSettingsDialogStyle, getTaskCardStyle, getTaskMetadataChipStyle
+from ui.dialogs import BoardColumnTypesDialog, GlobalColumnTypesDialog, SettingsDialog
+from ui.const import UI_COLORS, getActiveStylePreset, getActiveTheme, setActiveStylePreset, setActiveTheme
 from ui.MainWindow import MainWindow
 
 
@@ -37,7 +39,7 @@ class _DummyConfig:
         self.config_path = self
         self.snapshot = {
             "Theme": "matte",
-            "StylePreset": "default",
+            "StylePreset": "classic gtk",
             "MenuScale": 1.0,
             "CardFontScale": 1.0,
             "UiFontScale": 1.0,
@@ -123,7 +125,7 @@ class _DummyApp:
         self.data_dir = data_dir
         self.config = _DummyConfig(data_dir)
         self.theme = "matte"
-        self.style_preset = "default"
+        self.style_preset = "classic gtk"
         self.menu_scale = 1.0
         self.card_font_scale = 1.0
         self.ui_font_scale = 1.0
@@ -418,28 +420,825 @@ class UiLayoutTests(unittest.TestCase):
             app.closeAllWindows()
             app.processEvents()
 
+    def test_classic_workspace_filter_states_and_status_actions(self):
+        saved_preset = getActiveStylePreset()
+        setActiveStylePreset("classic gtk")
+        self.addCleanup(setActiveStylePreset, saved_preset)
+        with tempfile.TemporaryDirectory() as temp_dir:
+            app = _DummyApp(temp_dir)
+            with patch.object(KanbanApp, "loadBoards", lambda self: None):
+                panel = KanbanApp(parent=None, app=app, directory=temp_dir)
+                try:
+                    panel.resize(1000, 690)
+                    panel.show()
+                    self.assertTrue(panel.workspace_state_action.isVisible())
+                    panel.workspace_state_action.click()
+                    board = panel.bui_man.boards[0]
+                    board.showColumns()
+                    panel.input_search.setText("unmatchable fixture phrase")
+                    panel.applyPendingSearchFilter()
+                    self.assertTrue(board.isHidden())
+                    self.assertFalse(panel.workspace_state_action.isVisible())
+                    self.assertEqual(panel.workspace_state_title.text(), f"No matches in {panel.category_name}")
+                    self.assertEqual(panel.clear_filters_button.text(), "Clear search")
+                    panel.clear_filters_button.click()
+                    QApplication.processEvents()
+                    self.assertTrue(panel.input_search.hasFocus())
+                    self.assertFalse(board.isHidden())
+                    self.assertTrue(board.isExpanded())
+                    panel.setCompactLayout(True)
+                    self.assertTrue(panel.filters_button.isVisible())
+                    self.assertFalse(panel.cmb_priority_filter.isVisible())
+                    panel._filter_menu_sections[0][2][1].trigger()
+                    self.assertEqual(panel.cmb_priority_filter.currentData(), "low")
+                    self.assertEqual(panel.clear_filters_button.text(), "Clear filters")
+                    panel.input_search.setText("still no results")
+                    panel.applyPendingSearchFilter()
+                    self.assertEqual(panel.clear_filters_button.accessibleName(), "Clear all")
+                    self.assertFalse(panel.workspace_state_action.isVisible())
+                    panel.clear_filters_button.click()
+                    self.assertFalse(panel.clear_filters_button.isVisible())
+                    panel.setSaveStatus("Save failed", failed=True, show_retry=True)
+                    self.assertTrue(panel.btn_retry_save.isVisible())
+                    self.assertTrue(panel.status_host.isAncestorOf(panel.btn_retry_save))
+                    with patch.object(panel, "startSave") as save:
+                        panel.btn_retry_save.click()
+                        save.assert_called_once()
+                    task = board.columns[0].add_task("Undo me")
+                    task.deleteTaskClickHandler()
+                    self.assertTrue(panel.status_host.isAncestorOf(panel.undo_banner_button))
+                    self.assertTrue(panel.undo_banner_button.isVisible())
+                    panel.undo_banner_button.click()
+                    self.assertEqual(board.columns[0].getTasksWidgets()[0].getText(), "Undo me")
+                finally:
+                    panel.shutdownForClose(timeout_ms=1000)
+                    panel.deleteLater()
+
+    def test_import_and_template_copies_keep_independent_files(self):
+        import json
+        from pathlib import Path
+        from PyQt5.QtWidgets import QFileDialog, QInputDialog
+        from common.common import Saver
+
+        with tempfile.TemporaryDirectory() as directory:
+            app = _DummyApp(directory)
+            app.getNewSaver = Saver
+            with patch.object(KanbanApp, "loadBoards", lambda self: None):
+                panel = KanbanApp(None, app=app, directory=directory)
+                try:
+                    original = panel.addBoard("Release", board_payload={
+                        "board_id": "release-original", "board_name": "Release",
+                        "columns": [{"column_name": "Todo", "tasks": [{"text": "Initial"}]}],
+                    }, mark_dirty=True)
+                    template = Path(directory, "external-export.json")
+                    with patch.object(QFileDialog, "getSaveFileName", return_value=(str(template), "")):
+                        panel.exportBoardData(original)
+                    with patch.object(QFileDialog, "getOpenFileName", return_value=(str(template), "")):
+                        panel.importCategoryData()
+                    imported = panel.bui_man.boards[-1]
+                    panel.saveBoardTemplate(original)
+                    with patch.object(QInputDialog, "getItem", return_value=("Release.json", True)):
+                        panel.createBoardFromTemplate()
+                    from_template = panel.bui_man.boards[-1]
+                    boards = (original, imported, from_template)
+                    self.assertEqual(len({board.board_id for board in boards}), 3)
+                    for board, text in zip(boards, ("Original only", "Imported only", "Template only")):
+                        board.columns[0].add_task(text)
+                    self.assertTrue(panel.flushPendingSaves())
+                    for board, text in zip(boards, ("Original only", "Imported only", "Template only")):
+                        payload = json.loads(Path(board.saver.path()).read_text())
+                        self.assertEqual(payload["board_name"], board.title)
+                        self.assertEqual([card["text"] for card in payload["columns"][0]["tasks"]],
+                                         ["Initial", text])
+                finally:
+                    panel.shutdownForClose(timeout_ms=1000)
+                    panel.deleteLater()
+
+    def test_filtered_drop_anchors_to_visible_cards_and_undo_restores_full_order(self):
+        from PyQt5.QtCore import QPoint
+        from ui.utils import mimeDataFromDraggableTask
+
+        with tempfile.TemporaryDirectory() as directory:
+            app = _DummyApp(directory)
+            with patch.object(KanbanApp, "loadBoards", lambda self: None):
+                panel = KanbanApp(None, app=app, directory=directory)
+                panel.resize(1280, 720)
+                panel.show()
+                try:
+                    board = panel.addBoard("Filter reorder", column_data=[{"column_name": "Todo", "tasks": []}])
+                    column = board.columns[0]
+                    original = ["Hidden 1", "Keep A", "Hidden 2", "Keep B", "Keep C"]
+                    for text in original:
+                        column.add_task(text)
+                    panel.input_search.setText("keep")
+                    panel.applyPendingSearchFilter()
+                    from PyQt5.QtTest import QTest
+                    QTest.qWait(80)
+                    _, first, _, _, moved = column.getTasksWidgets()
+                    event = MagicMock()
+                    event.source.return_value = moved
+                    event.mimeData.return_value = mimeDataFromDraggableTask(moved)
+                    event.pos.return_value = QPoint(15, first.geometry().bottom() - 1)
+                    column.dragMoveEvent(event)
+                    self.assertTrue(column._drop_indicator.isVisible())
+                    column.dropEvent(event)
+                    self.assertFalse(column._drop_indicator.isVisible())
+                    self.assertEqual([card.getText() for card in column.getTasksWidgets()],
+                                     ["Hidden 1", "Keep A", "Hidden 2", "Keep C", "Keep B"])
+                    panel.undo_banner_button.click()
+                    self.assertEqual([card.getText() for card in column.getTasksWidgets()], original)
+                finally:
+                    panel.shutdownForClose(timeout_ms=1000)
+                    panel.deleteLater()
+
+    def test_new_board_with_existing_generated_names_accepts_first_click(self):
+        with tempfile.TemporaryDirectory() as directory:
+            app = _DummyApp(directory)
+            with patch.object(KanbanApp, "loadBoards", lambda self: None):
+                panel = KanbanApp(None, app=app, directory=directory)
+                try:
+                    for name in ("New Board 1", "New Board 2"):
+                        panel.addBoard(name, column_data=[{"column_name": "Todo", "tasks": []}])
+                    panel.show()
+                    panel.btn_add_board_toolbar.click()
+                    board = panel.bui_man.boards[-1]
+                    self.assertEqual(board.title, "New Board 3")
+                    self.assertEqual(board.title_bar.title_edit.currentWidget(),
+                                     board.title_bar.title_edit.getEditor())
+                finally:
+                    panel.shutdownForClose(timeout_ms=1000)
+                    panel.deleteLater()
+
+    def test_card_undo_restores_original_column_after_rename_and_lock(self):
+        from common.common import Saver
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            app = _DummyApp(temp_dir)
+            app.getNewSaver = Saver
+            with patch.object(KanbanApp, "loadBoards", lambda self: None):
+                panel = KanbanApp(parent=None, app=app, directory=temp_dir)
+            try:
+                panel.show()
+                panel.addBoard("Undo test", board_payload={
+                    "board_id": "undo-test",
+                    "board_name": "Undo test",
+                    "columns": [
+                        {"column_name": "Backlog", "tasks": [
+                            {"task_id": "first", "text": "First"},
+                            {"task_id": "restore", "text": "# Restore me", "priority": "high", "due": "2027-02-01"},
+                            {"task_id": "last", "text": "Last"},
+                        ]},
+                        {"column_name": "Other", "tasks": []},
+                    ],
+                })
+                board = panel.bui_man.boards[0]
+                original, other = board.getColumnsWidgets()
+                card = original.getTasksWidgets()[1]
+                expected = card.getData()
+                card.deleteTaskClickHandler()
+                self.assertTrue(original.setTitle("Incoming"))
+                self.assertTrue(other.setTitle("Backlog"))
+
+                with patch.object(panel, "getBoardById", return_value=None):
+                    panel.undo_banner_button.click()
+                    self.assertIn("unavailable", panel.undo_banner_label.text())
+                panel.read_only_mode = True
+                try:
+                    panel.undo_banner_button.click()
+                    self.assertIn("read-only", panel.undo_banner_label.text())
+                    self.assertEqual(len(original.getTasksWidgets()), 2)
+                    self.assertFalse(other.getTasksWidgets())
+                finally:
+                    panel.read_only_mode = False
+                panel.undo_banner_button.click()
+                panel.undoLastDeletedTask()
+                self.assertTrue(panel.flushPendingSaves(timeout_ms=3000))
+
+                saved = Saver(temp_dir).load()[0]
+                tasks = saved["columns"][0]["tasks"]
+                self.assertEqual(saved["columns"][0]["column_name"], "Incoming")
+                self.assertEqual([card["task_id"] for card in tasks], ["first", "restore", "last"])
+                self.assertEqual(tasks[1], expected)
+                self.assertFalse(saved["columns"][1]["tasks"])
+            finally:
+                panel.shutdownForClose(timeout_ms=1000)
+                panel.deleteLater()
+
+    def test_classic_filtered_cards_can_be_created_and_edited_in_both_densities(self):
+        preset = getActiveStylePreset()
+        self.addCleanup(setActiveStylePreset, preset)
+        setActiveStylePreset("classic gtk")
+        for density in ("detailed", "compact"):
+            with self.subTest(density=density), tempfile.TemporaryDirectory() as temp_dir:
+                with patch.object(KanbanApp, "loadBoards", lambda self: None):
+                    panel = KanbanApp(parent=None, app=_DummyApp(temp_dir), directory=temp_dir)
+                try:
+                    panel.resize(1120, 720)
+                    panel.show()
+                    panel.setCompactLayout(True)
+                    panel.addBoard("Release")
+                    board = panel.bui_man.boards[0]
+                    board.setCardDensity(density)
+                    board.showColumns()
+                    column = board.columns[0]
+                    matching_card = column.add_task("Sort release notes")
+                    panel.input_search.setText("Sort release notes")
+                    panel.applyPendingSearchFilter()
+                    self.assertEqual(board.title_bar.plain_summary.text(), "1 matching card · 1 total")
+
+                    matching_card.enterEditorMode()
+                    QTest.keyClick(matching_card.getEditor(), Qt.Key_A, Qt.ControlModifier)
+                    QTest.keyClicks(matching_card.getEditor(), "Review notes")
+                    QTest.qWait(110)
+                    self.assertTrue(matching_card.isVisible())
+                    self.assertTrue(matching_card.wgtMarkdownStackedWidget().isEditor())
+                    matching_card.editTaskClickHandler()
+                    self.assertTrue(board.isHidden())
+                    self.assertTrue(panel.input_search.hasFocus())
+                    self.assertIn("Card hidden by filters", panel.status_category.text())
+                    self.assertTrue(panel.clear_filters_button.isVisible())
+
+                    panel.addCardToPrimaryColumn()
+                    QTest.qWait(50)
+                    card = column.getTasksWidgets()[-1]
+                    self.assertTrue(card.isVisible())
+                    self.assertTrue(card.getEditor().hasFocus())
+                    self.assertEqual(card.getEditor().textCursor().selectedText(), "New Task")
+                    QTest.keyClicks(card.getEditor(), "Sort release notes")
+                    card.editTaskClickHandler()
+                    self.assertTrue(card.isVisible())
+
+                    panel.read_only_mode = True
+                    panel.applyReadOnlyState()
+                    panel.addCardToPrimaryColumn()
+                    self.assertEqual(len(column.getTasksWidgets()), 2)
+                finally:
+                    panel.shutdownForClose(timeout_ms=1000)
+                    panel.close()
+                    panel.deleteLater()
+
+    def test_classic_column_picker_and_scoped_filters_on_collapsed_board(self):
+        from common.globals import DEF_QSS
+
+        preset = getActiveStylePreset()
+        self.addCleanup(setActiveStylePreset, preset)
+        setActiveStylePreset("classic gtk")
+        self.addCleanup(self.qapp.setStyleSheet, self.qapp.styleSheet())
+        self.qapp.setStyleSheet(DEF_QSS)
+        with tempfile.TemporaryDirectory() as temp_dir:
+            with patch.object(KanbanApp, "loadBoards", lambda self: None):
+                panel = KanbanApp(parent=None, app=_DummyApp(temp_dir), directory=temp_dir)
+            try:
+                panel.resize(1000, 700)
+                panel.show()
+                panel.setCompactLayout(True)
+                panel.addBoard("Release", lazy_hydration=True, board_payload={
+                    "board_id": "release",
+                    "board_name": "Release",
+                    "columns": [
+                        {"column_name": name, "tasks": [{
+                            "text": "Sample card",
+                            "priority": "high" if name == "Done" else "low",
+                        }]}
+                        for name in ("Backlog", "To Do", "In Progress", "Review", "Done")
+                    ],
+                })
+                board = panel.bui_man.boards[0]
+                panel.cmb_priority_filter.setCurrentIndex(panel.cmb_priority_filter.findData("high"))
+                panel.input_search.setText("Release")
+                panel.applyPendingSearchFilter()
+                self.assertFalse(board.isHydrated())
+                self.assertFalse(board.isExpanded())
+                self.assertEqual(board.title_bar.plain_summary.text(), "1 matching card · 5 total")
+                self.assertEqual(panel.filters_button.text(), "Filters · High")
+                board.showColumns()
+                for _ in board._storedColumnsData():
+                    panel.processNextHydrationBoard()
+                self.assertTrue(board.isHydrated())
+                board.refreshDerivedState()
+                QTest.qWait(30)
+                self.assertEqual([c.title for c in board.columns if c.isVisible()],
+                                 ["Backlog", "To Do", "In Progress", "Review", "Done"])
+                self.assertEqual([c.getMenuBarWidget().count_label.text() for c in board.columns],
+                                 ["0 / 1", "0 / 1", "0 / 1", "0 / 1", "1 / 1"])
+                self.assertEqual(board.columns[0].empty_state_label.text(), "No matching cards")
+                self.assertTrue(board.columns[0].empty_state_add_btn.isHidden())
+                self.assertTrue(board.title_bar.columns_button.isVisible())
+                panel.clearWorkspaceFilters()
+                QTest.qWait(100)
+                scrollbar = board.body_container.horizontalScrollBar()
+                self.assertGreater(scrollbar.maximum(), 0)
+                self.assertTrue(scrollbar.isVisible())
+                self.assertGreaterEqual(scrollbar.height(), 12)
+                self.assertTrue(board.title_bar.columns_button.isVisible())
+                board._populateColumnPicker()
+                board.title_bar.columns_menu.actions()[-1].trigger()
+                self.assertGreater(scrollbar.value(), 0)
+                done = board.columns[-1].getMenuBarWidget().more_button
+                self.assertTrue(done.hasFocus())
+                panel.input_search.setFocus()
+                scrollbar.setValue(0)
+                done.setFocus(Qt.TabFocusReason)
+                self.assertGreater(scrollbar.value(), 0)
+            finally:
+                panel.shutdownForClose(timeout_ms=1000)
+                panel.close()
+                panel.deleteLater()
+
+    def test_add_card_shortcut_completes_once_after_loading(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            with patch.object(KanbanApp, "loadBoards", lambda self: None):
+                panel = KanbanApp(parent=None, app=_DummyApp(temp_dir), directory=temp_dir)
+            try:
+                panel.show()
+                panel.addBoard("Release", lazy_hydration=True, board_payload={
+                    "board_id": "release",
+                    "board_name": "Release",
+                    "columns": [{"column_name": "Backlog", "tasks": []}],
+                })
+                board = panel.bui_man.boards[0]
+                self.assertFalse(board.isHydrated())
+                panel.addCardToPrimaryColumn()
+                panel.addCardToPrimaryColumn()
+                self.assertEqual(panel._pending_add_board_id, board.board_id)
+                self.assertTrue(panel._pending_add_column_id)
+                panel.processNextHydrationBoard()
+                self.assertTrue(board.isHydrated())
+                self.assertTrue(board.isExpanded())
+                cards = board.columns[0].getTasksWidgets()
+                self.assertEqual(len(cards), 1)
+                self.assertTrue(cards[0].wgtMarkdownStackedWidget().isEditor())
+                self.assertIsNone(panel._pending_add_board_id)
+            finally:
+                panel.shutdownForClose(timeout_ms=1000)
+                panel.close()
+                panel.deleteLater()
+
+    def test_card_creation_targets_focused_column_and_promotes_primary_after_removal(self):
+        preset = getActiveStylePreset()
+        self.addCleanup(setActiveStylePreset, preset)
+        for layout_preset in ("classic gtk", "bento"):
+            with self.subTest(layout=layout_preset), tempfile.TemporaryDirectory() as temp_dir:
+                setActiveStylePreset(layout_preset)
+                with patch.object(KanbanApp, "loadBoards", lambda self: None):
+                    panel = KanbanApp(parent=None, app=_DummyApp(temp_dir), directory=temp_dir)
+                try:
+                    panel.show()
+                    panel.addBoard("Release", board_payload={
+                        "board_id": "release",
+                        "board_name": "Release",
+                        "columns": [
+                            {"column_id": "backlog", "column_name": "Backlog", "tasks": []},
+                            {"column_id": "review", "column_name": "Review", "tasks": []},
+                        ],
+                    })
+                    board = panel.bui_man.boards[0]
+                    board.showColumns()
+                    first, second = board.getColumnsWidgets()
+                    self.assertTrue(first.getMenuBarWidget().add_task_button.isHidden())
+                    self.assertFalse(first.empty_state_add_btn.isHidden())
+                    self.assertFalse(second.empty_state_add_btn.isHidden())
+                    self.assertTrue(second.getMenuBarWidget().add_task_button.isHidden())
+                    second.getMenuBarWidget().more_button.setFocus()
+                    QApplication.processEvents()
+
+                    panel.addCardToPrimaryColumn()
+                    self.assertEqual(len(first.getTasksWidgets()), 0)
+                    self.assertEqual(len(second.getTasksWidgets()), 1)
+                    self.assertTrue(second.getTasksWidgets()[0].wgtMarkdownStackedWidget().isEditor())
+                    second.getMenuBarWidget().action_add_card_here.trigger()
+                    self.assertEqual(len(second.getTasksWidgets()), 2)
+
+                    with patch("ui.KanbanBoard.confirmBox", return_value=True):
+                        board.remove_column(first)
+                    QApplication.processEvents()
+                    self.assertFalse(second.getMenuBarWidget().add_task_button.isHidden())
+                    self.assertEqual(second.getMenuBarWidget().action_add_card_here.text(), "Add card here")
+                    self.assertTrue(second.setTitle("Ready"))
+                    saved_board = board.getData()
+                    with patch.object(KanbanApp, "loadBoards", lambda self: None):
+                        reopened = KanbanApp(parent=None, app=_DummyApp(temp_dir), directory=temp_dir)
+                    try:
+                        reopened.addBoard("Release", board_payload=saved_board)
+                        reopened_column = reopened.bui_man.boards[0].getColumnsWidgets()[0]
+                        self.assertEqual(reopened_column.column_id, "review")
+                        self.assertEqual(reopened_column.title, "Ready")
+                        self.assertFalse(reopened_column.getMenuBarWidget().add_task_button.isHidden())
+                    finally:
+                        reopened.shutdownForClose(timeout_ms=1000)
+                        reopened.close()
+                        reopened.deleteLater()
+                    panel.read_only_mode = True
+                    panel.applyReadOnlyState()
+                    self.assertFalse(second.getMenuBarWidget().action_add_card_here.isEnabled())
+                    self.assertFalse(second.getMenuBarWidget().add_task_button.isEnabled())
+                finally:
+                    panel.shutdownForClose(timeout_ms=1000)
+                    panel.close()
+                    panel.deleteLater()
+
+    def test_card_creation_fallback_uses_board_intersecting_viewport(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            with patch.object(KanbanApp, "loadBoards", lambda self: None):
+                panel = KanbanApp(parent=None, app=_DummyApp(temp_dir), directory=temp_dir)
+            try:
+                panel.resize(520, 310)
+                panel.show()
+                for index in range(8):
+                    panel.addBoard(f"Board {index}", board_payload={
+                        "board_id": f"board-{index}",
+                        "board_name": f"Board {index}",
+                        "columns": [{"column_id": f"column-{index}", "column_name": "Backlog", "tasks": []}],
+                    })
+                    board = panel.bui_man.boards[-1]
+                    board.showColumns()
+                    for card_index in range(4):
+                        board.getColumnsWidgets()[0].add_task(f"Card {card_index}")
+                QApplication.processEvents()
+                scroll = panel.scroll_area.verticalScrollBar()
+                self.assertGreater(scroll.maximum(), 0)
+                scroll.setValue(scroll.maximum())
+                QApplication.processEvents()
+                panel.input_search.setFocus()
+                QApplication.processEvents()
+                target, _column = panel._cardCreationTarget()
+                self.assertIs(target, panel.topVisibleBoard())
+                self.assertIsNot(target, panel.bui_man.boards[0])
+            finally:
+                panel.shutdownForClose(timeout_ms=1000)
+                panel.close()
+                panel.deleteLater()
+
+    def test_pending_card_creation_is_cleared_if_workspace_locks_before_hydration(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            with patch.object(KanbanApp, "loadBoards", lambda self: None):
+                panel = KanbanApp(parent=None, app=_DummyApp(temp_dir), directory=temp_dir)
+            try:
+                panel.show()
+                panel.addBoard("Release", lazy_hydration=True, board_payload={
+                    "board_id": "release",
+                    "board_name": "Release",
+                    "columns": [{"column_id": "backlog", "column_name": "Backlog", "tasks": []}],
+                })
+                board = panel.bui_man.boards[0]
+                panel.addCardToPrimaryColumn()
+                self.assertEqual(panel._pending_add_board_id, board.board_id)
+                self.assertEqual(panel._pending_add_column_id, "backlog")
+                panel.read_only_mode = True
+                panel.applyReadOnlyState()
+                panel.processNextHydrationBoard()
+                self.assertTrue(board.isHydrated())
+                self.assertEqual(board.getColumnsWidgets()[0].getTasksWidgets(), [])
+                self.assertIsNone(panel._pending_add_board_id)
+                self.assertIsNone(panel._pending_add_column_id)
+            finally:
+                panel.shutdownForClose(timeout_ms=1000)
+                panel.close()
+                panel.deleteLater()
+
+    def test_settings_and_column_dialog_contents_belong_to_scroll_viewport(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            app = _DummyApp(temp_dir)
+            with patch.object(KanbanApp, "loadBoards", lambda self: None):
+                panel = KanbanApp(parent=None, app=app, directory=temp_dir)
+                try:
+                    panel.addBoard("Review")
+                    board = panel.bui_man.boards[0]
+                    settings = SettingsDialog(app)
+                    global_types = GlobalColumnTypesDialog(app)
+                    board_types = BoardColumnTypesDialog(board, app)
+                    for dialog, content in (
+                        (settings, settings.tabs),
+                        (global_types, global_types.table_types),
+                        (board_types, board_types.tabs),
+                    ):
+                        dialog.show()
+                        QApplication.processEvents()
+                        scroll = dialog.findChild(QScrollArea)
+                        self.assertTrue(scroll.widget().isAncestorOf(content))
+                        self.assertTrue(content.isVisible())
+                        self.assertFalse(scroll.isAncestorOf(dialog.findChild(QDialogButtonBox)))
+                        dialog.close()
+                        dialog.deleteLater()
+                finally:
+                    panel.shutdownForClose(timeout_ms=1000)
+                    panel.deleteLater()
+
+    def test_classic_window_chrome_tracks_active_category_and_focus(self):
+        preset = getActiveStylePreset()
+        self.addCleanup(setActiveStylePreset, preset)
+        setActiveStylePreset("classic gtk")
+        with tempfile.TemporaryDirectory() as temp_dir:
+            app = _DummyApp(temp_dir)
+            with patch.object(KanbanApp, "loadBoards", lambda self: None), patch.object(
+                MainWindow, "initBackupService", lambda self: None
+            ):
+                window = MainWindow(parent=None, app=app)
+                try:
+                    window._suppress_onboarding_tour = True
+                    window.resize(1440, 800)
+                    window.show()
+                    QApplication.processEvents()
+                    first = window.currentKanbanPanel()
+                    self.assertIs(first.toolbar_row_host.parentWidget(), window)
+                    self.assertLess(first.toolbar_row_host.mapTo(window, QPoint()).y(), window.splitter.y())
+                    self.assertGreaterEqual(first.status_host.y(), window.splitter.geometry().bottom())
+                    first.input_search.setText("Retained search")
+                    self.assertTrue(first.eventBelongsToPanel(first.input_search))
+                    self.assertTrue(first.showHintOverlay())
+                    self.assertIsNotNone(first.hint_overlay.targetForWidget(first.input_search))
+                    first.cancelHintOverlay()
+
+                    sidebar = window.btns_category
+                    self.assertEqual(sidebar.lbl_categories.text(), "Categories")
+                    with patch("ui.MainWindow.QInputDialog.getText", return_value=("Second", True)):
+                        sidebar.btn_add_category.click()
+                    QApplication.processEvents()
+                    second = window.currentKanbanPanel()
+                    self.assertIsNot(second, first)
+                    self.assertFalse(first.eventBelongsToPanel(second.input_search))
+                    self.assertEqual(second.input_search.text(), "")
+                    self.assertIs(first.toolbar_row_host.parentWidget(), first)
+                    QApplication.setActiveWindow(window)
+                    second.input_search.setFocus()
+                    for key, menu in ((Qt.Key_F, second.file_menu), (Qt.Key_C, second.category_menu),
+                                      (Qt.Key_V, second.view_menu), (Qt.Key_S, second.style_menu),
+                                      (Qt.Key_H, second.help_menu)):
+                        second.input_search.setFocus()
+                        QApplication.processEvents()
+                        QTest.keyClick(second.input_search, key, Qt.AltModifier)
+                        QApplication.processEvents()
+                        self.assertTrue(menu.isVisible(), menu.title())
+                        self.assertFalse(first.file_menu.isVisible())
+                        QTest.keyClick(menu, Qt.Key_Escape)
+                    QTest.keyClick(second.input_search, Qt.Key_F, Qt.AltModifier)
+                    QTest.keyClick(second.file_menu, Qt.Key_Right)
+                    self.assertTrue(second.category_menu.isVisible())
+                    QTest.keyClick(second.category_menu, Qt.Key_Escape)
+                    target = window._menuTourTarget("style_menu")
+                    self.assertEqual(target.size(), second.menu_bar.actionGeometry(second.style_menu.menuAction()).size())
+                    self.assertTrue(second.showHintOverlay())
+                    hint = second.hint_overlay.targetForWidget(second.help_menu.menuAction())
+                    self.assertIsNotNone(hint)
+                    for char in hint["code"]:
+                        second.hint_overlay.handleKeyText(char)
+                    self.assertTrue(second.help_menu.isVisible())
+                    QTest.keyClick(second.help_menu, Qt.Key_Escape)
+                    first_category = sidebar._getButton(first.category_name)
+                    first_category.setFocus(Qt.TabFocusReason)
+                    self.assertTrue(first_category.hasFocus())
+                    QTest.keyClick(first_category, Qt.Key_Space)
+                    QApplication.processEvents()
+                    self.assertIs(first.toolbar_row_host.parentWidget(), window)
+                    self.assertEqual(first.input_search.text(), "Retained search")
+                    self.assertEqual(window.workspace_header.count(), 2)
+                    self.assertEqual(window.workspace_header.spacing(), 0)
+                    self.assertEqual(first.scroll_layout.spacing(), 9)
+                    QTest.keyClick(window, Qt.Key_F, Qt.ControlModifier)
+                    self.assertTrue(first.input_search.hasFocus())
+                    sidebar_width = window.splitter.sizes()[0]
+                    window.splitter.setSizes([sidebar_width + 50, window.width() - sidebar_width - 50])
+                    self.assertGreater(window.splitter.sizes()[0], sidebar_width)
+                    self.assertGreaterEqual(first.toolbar_more.width(), first.toolbar_more.fontMetrics().horizontalAdvance("Stack options"))
+                    window.resize(1120, 720)
+                    QApplication.processEvents()
+                    self.assertTrue(first.filters_button.isVisible())
+                    self.assertFalse(first.cmb_priority_filter.isVisible())
+                    self.assertFalse(first.cmb_due_filter.isVisible())
+                    setActiveStylePreset("bento")
+                    window.applyStylePreset("bento")
+                    first.applyStylePreset("bento")
+                    self.assertIs(first.toolbar_row_host.parentWidget(), window)
+                    self.assertEqual(first.scroll_layout.spacing(), 9)
+                    self.assertTrue(first.filters_button.isVisible())
+                    setActiveStylePreset("classic gtk")
+                    window.applyStylePreset("classic gtk")
+                    first.applyStylePreset("classic gtk")
+                    self.assertIs(first.toolbar_row_host.parentWidget(), window)
+                    self.assertEqual(window.workspace_header.count(), 2)
+                    self.assertEqual(first.input_search.text(), "Retained search")
+                finally:
+                    window.close()
+                    window.deleteLater()
+                    QApplication.processEvents()
+
+    def test_theme_changes_keep_expanded_boards_full_height(self):
+        self.addCleanup(setActiveTheme, getActiveTheme())
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.object(KanbanApp, "loadBoards", lambda self: None):
+                panel = KanbanApp(None, _DummyApp(directory), directory)
+            try:
+                panel.resize(1260, 720)
+                panel.show()
+                panel.addBoard("Theme check", column_data=[
+                    {"column_name": "To Do", "tasks": [{"text": "One task"}, {"text": "Another task"}]},
+                ])
+                QTest.qWait(100)
+                board = panel.bui_man.boards[0]
+                body = board.body_container
+                before = body.height()
+                self.assertGreater(before, 80)
+                for theme in ("terracotta", "cool gray", "black", "blueprint"):
+                    setActiveTheme(theme)
+                    panel.applyTheme(theme)
+                    QTest.qWait(60)
+                    self.assertTrue(board.isExpanded())
+                    self.assertEqual(body.height(), before)
+                    self.assertEqual(body.minimumHeight(), before)
+            finally:
+                panel.shutdownForClose(timeout_ms=1000)
+                panel.deleteLater()
+
+    def test_completion_dates_agree_before_and_after_board_loading(self):
+        from ui.utils import mimeDataFromDraggableTask
+
+        today = QDate(2026, 12, 2)
+        with tempfile.TemporaryDirectory() as directory, patch.object(QDate, "currentDate", return_value=today):
+            with patch.object(KanbanApp, "loadBoards", lambda self: None):
+                panel = KanbanApp(None, _DummyApp(directory), directory)
+            try:
+                panel.show()
+                panel.addBoard("Dates", lazy_hydration=True, board_payload={
+                    "board_id": "dates", "board_name": "Dates",
+                    "columns": [
+                        {"column_name": "To Do", "tasks": [
+                            {"text": "Late", "due": "01/12/2026"},
+                            {"text": "Today", "due": "2026-12-02"},
+                            {"text": "Future", "due": "2027-01-01"},
+                            {"text": "Invalid", "due": "legacy text"},
+                            {"text": "No date"},
+                        ]},
+                        {"column_name": "Finished", "tasks": [{"text": "Complete", "due": "2026-12-01"}]},
+                        {"column_name": "Released", "column_type": "done", "tasks": [
+                            {"text": "Complete today", "due": "2026-12-02"},
+                            {"text": "Complete future", "due": "2027-01-01"},
+                        ]},
+                        {"column_name": "Review", "tasks": []},
+                    ],
+                })
+                board = panel.getBoardById("dates")
+                panel.cmb_due_filter.setCurrentIndex(panel.cmb_due_filter.findData("overdue"))
+                self.assertEqual(board.title_bar.plain_summary.text(), "1 matching card · 8 total")
+                self.assertFalse(board.isHydrated())
+                board.showColumns()
+                for _ in range(8):
+                    if board.isHydrated():
+                        break
+                    panel.processNextHydrationBoard()
+                self.assertTrue(board.isHydrated())
+
+                todo, finished, released, empty = board.columns
+                self.assertEqual(empty.empty_state_label.text(), "No cards")
+                self.assertFalse(empty.empty_state_add_btn.isHidden())
+                for widget in (finished.getTasksWidgets()[0], released.getTasksWidgets()[0]):
+                    self.assertIn("Completed", widget.lbl_due.toolTip())
+                released.setColumnType("todo")
+                self.assertNotIn("Completed", released.getTasksWidgets()[0].lbl_due.toolTip())
+                released.setColumnType("done")
+                self.assertIn("Completed", released.getTasksWidgets()[0].lbl_due.toolTip())
+                preview = TaskPreviewWidget(finished.getTasksWidgets()[0].getData(), finished, app=panel.app)
+                try:
+                    self.assertIn("Completed", preview.lbl_due.toolTip())
+                    self.assertFalse(preview.applySearchFilter("", due_filter="overdue"))
+                finally:
+                    preview.deleteLater()
+                for due_filter in ("overdue", "today", "upcoming", "none"):
+                    panel.cmb_due_filter.setCurrentIndex(panel.cmb_due_filter.findData(due_filter))
+                    self.assertEqual(board.title_bar.plain_summary.text(), "1 matching card · 8 total")
+                panel.clearWorkspaceFilters()
+                empty.applyReadOnlyState(True)
+                self.assertTrue(empty.empty_state_add_btn.isHidden())
+                empty.applyReadOnlyState(False)
+                self.assertFalse(empty.empty_state_add_btn.isHidden())
+                self.assertEqual(todo.getTasksWidgets()[3].lbl_due.text(), "legacy text")
+
+                def drop(card, destination):
+                    event = MagicMock()
+                    event.source.return_value = card
+                    event.mimeData.return_value = mimeDataFromDraggableTask(card)
+                    event.pos.return_value = QPoint(5, 0)
+                    destination.dropEvent(event)
+                    event.acceptProposedAction.assert_called_once()
+
+                board.setCardDensity("compact")
+                drop(todo.getTasksWidgets()[0], finished)
+                moved = finished.getTasksWidgets()[0]
+                self.assertIn("Completed", moved.compact_disclosure.due.toolTip())
+                drop(moved, todo)
+                reopened = todo.getTasksWidgets()[0]
+                self.assertEqual(reopened.getData()["due"], "01/12/2026")
+                self.assertEqual(reopened.compact_disclosure.due.toolTip(), "01 Dec 2026")
+            finally:
+                panel.shutdownForClose(timeout_ms=1000)
+                panel.deleteLater()
+
+    def test_tall_stack_jump_picker_and_deadline_rollover(self):
+        today = QDate(2026, 12, 2)
+        with tempfile.TemporaryDirectory() as directory, patch.object(QDate, "currentDate", return_value=today) as clock:
+            with patch.object(KanbanApp, "loadBoards", lambda self: None), patch.object(
+                MainWindow, "initBackupService", lambda self: None
+            ):
+                window = MainWindow(None, _DummyApp(directory))
+            try:
+                window._suppress_onboarding_tour = True
+                window.resize(1120, 720)
+                window.show()
+                panel = window.currentKanbanPanel()
+                for index in range(12):
+                    title = "Release train" if index == 0 else f"Stack project {index:02d}"
+                    panel.addBoard(title, board_payload={
+                        "board_id": f"stack-{index}", "board_name": title, "pinned": index == 0,
+                        "columns": [{"column_name": "To Do", "tasks": [
+                            {"text": f"Card {task}", "due": "2026-12-02" if task == 0 else ""}
+                            for task in range(14 if index == 0 else 1)
+                        ]}],
+                    })
+                release = panel.getBoardById("stack-0")
+                for board in panel.bui_man.boards[1:]:
+                    board.hideColumns()
+                release.showColumns()
+                QTest.qWait(100)
+                self.assertTrue(panel.category_picker.isVisible())
+                panel.scroll_area.verticalScrollBar().setValue(230)
+                self.assertEqual(panel.jump_board_button.text(), "Release train ▾")
+                QApplication.setActiveWindow(window)
+                panel.input_search.setFocus()
+
+                def choose_target():
+                    dialog = QApplication.activeModalWidget()
+                    dialog.search.setText("project 1")
+                    QTest.keyClick(dialog.search, Qt.Key_Down)
+                    QTest.keyClick(dialog.search, Qt.Key_Return)
+
+                QTimer.singleShot(10, choose_target)
+                QTest.keyClick(panel.input_search, Qt.Key_J, Qt.ControlModifier | Qt.ShiftModifier)
+                QApplication.processEvents()
+                target = panel.getBoardById("stack-11")
+                self.assertTrue(target.title_bar.btn_toggle_visibility.hasFocus())
+                self.assertFalse(target.isExpanded())
+                self.assertTrue(release.isExpanded())
+                self.assertGreater(panel.scroll_area.verticalScrollBar().value(), 230)
+
+                QTimer.singleShot(10, lambda: QTest.keyClick(QApplication.activeModalWidget(), Qt.Key_Escape))
+                panel.jump_board_button.setFocus()
+                panel.jump_board_button.click()
+                self.assertTrue(panel.jump_board_button.hasFocus())
+
+                task = release.columns[0].getTasksWidgets()[0]
+                panel.cmb_due_filter.setCurrentIndex(panel.cmb_due_filter.findData("today"))
+                self.assertFalse(task.isHidden())
+                clock.return_value = today.addDays(1)
+                window._checkDueDateRollover()
+                self.assertTrue(task.isHidden())
+                panel.cmb_due_filter.setCurrentIndex(panel.cmb_due_filter.findData("overdue"))
+                self.assertFalse(task.isHidden())
+
+                panel._populateCategoryPicker()
+                destination = next(action for action in panel.category_picker.menu().actions()
+                                   if action.text() != panel.category_name)
+                destination.trigger()
+                self.assertEqual(window.currentKanbanPanel().category_name, destination.text())
+            finally:
+                window.close()
+                window.deleteLater()
+
     def test_kanban_app_builds_menu_row_and_search_row(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             app = _DummyApp(temp_dir)
             with patch.object(KanbanApp, "loadBoards", lambda self: None):
                 panel = KanbanApp(parent=None, app=app, directory=temp_dir)
                 try:
-                    self.assertEqual(panel.btn_file_menu.text(), "File")
-                    self.assertEqual(panel.btn_category_menu.text(), "Category")
-                    self.assertEqual(panel.btn_view_menu.text(), "View")
-                    self.assertEqual(panel.btn_style_menu.text(), "Style")
-                    self.assertEqual(panel.btn_help_menu.text(), "Help")
+                    self.assertFalse(panel.menu_bar.isNativeMenuBar())
+                    self.assertEqual([action.text() for action in panel.menu_bar.actions()],
+                                     ["&File", "&Category", "&View", "&Style", "&Help"])
                     self.assertTrue(panel.menu_row_host.isWidgetType())
                     self.assertTrue(panel.toolbar_row_host.isWidgetType())
                     self.assertEqual(panel.input_search.placeholderText(), "Search boards, columns, cards")
                     self.assertEqual(panel.btn_add_board_toolbar.toolTip(), "Add Board (Ctrl+N)")
-                    self.assertIn("Expand All Boards (", panel.btn_expand_all_toolbar.toolTip())
-                    self.assertIn("Collapse All Boards (", panel.btn_collapse_all_toolbar.toolTip())
+                    self.assertIn(panel.action_expand_all_boards, panel.toolbar_more.menu().actions())
+                    self.assertIn(panel.action_collapse_all_boards, panel.toolbar_more.menu().actions())
                     self.assertIn("priority", panel.cmb_priority_filter.toolTip().lower())
                     self.assertIn("due", panel.cmb_due_filter.toolTip().lower())
                     self.assertEqual(panel.action_start_tour.text(), "Start Tour")
                     self.assertIn("guided tour", panel.action_start_tour.toolTip())
-                    self.assertEqual(panel.lbl_backup_status.text(), "Backup pending")
+                    self.assertEqual(panel.lbl_backup_status.text(), "No backup yet")
+                    themes = ["Terracotta", "Cool Gray", "Black", "Blueprint"]
+                    self.assertEqual([action.text() for action in panel.theme_menu.actions()], themes)
+                    self.assertEqual(list(panel.style_preset_actions), ["classic gtk", "bento"])
+                    self.assertEqual([action.text() for action in panel.style_preset_menu.actions()],
+                                     ["Classic GTK", "Bento"])
+                    dialog = SettingsDialog(app, parent=panel)
+                    try:
+                        combo = dialog.cmb_theme
+                        self.assertEqual([combo.itemText(i) for i in range(combo.count())], themes)
+                        choices = dialog.cmb_style_preset
+                        self.assertEqual([choices.itemText(i) for i in range(choices.count())],
+                                         ["Classic GTK", "Bento"])
+                        self.assertEqual(choices.currentData(), "classic gtk")
+                        choices.setCurrentIndex(choices.findData("bento"))
+                        self.assertEqual(app.getStylePreset(), "bento")
+                    finally:
+                        dialog.deleteLater()
                 finally:
                     panel.shutdownForClose(timeout_ms=1000)
                     panel.deleteLater()
@@ -470,18 +1269,17 @@ class UiLayoutTests(unittest.TestCase):
                     QApplication.processEvents()
 
                     self.assertTrue(panel.isCompactLayout())
-                    self.assertTrue(panel.toolbar_secondary_host.isVisible())
-                    self.assertGreaterEqual(panel.layout_top_secondary.count(), 6)
+                    self.assertTrue(panel.filters_button.isVisible())
+                    self.assertFalse(panel.cmb_priority_filter.isVisible())
+                    self.assertIs(panel.lbl_backup_status.parentWidget(), panel.status_host)
                     self.assertEqual(panel.scroll_area.horizontalScrollBarPolicy(), Qt.ScrollBarAlwaysOff)
                     self.assertGreater(board.body_container.horizontalScrollBar().maximum(), 0)
-                    self.assertTrue(board.title_bar.btn_move_up.isHidden())
-                    self.assertTrue(board.title_bar.btn_move_down.isHidden())
                     self.assertIn(board.title_bar.action_move_up, board.title_bar.menu.actions())
 
                     panel.setCompactLayout(False)
-                    self.assertFalse(panel.toolbar_secondary_host.isVisible())
-                    self.assertFalse(board.title_bar.btn_move_up.isHidden())
-                    self.assertFalse(board.title_bar.btn_move_down.isHidden())
+                    self.assertFalse(panel.filters_button.isVisible())
+                    self.assertTrue(panel.cmb_priority_filter.isVisible())
+                    self.assertTrue(panel.cmb_due_filter.isVisible())
                 finally:
                     panel.shutdownForClose(timeout_ms=1000)
                     panel.deleteLater()
@@ -573,7 +1371,11 @@ class UiLayoutTests(unittest.TestCase):
                     QApplication.processEvents()
                     panel = window.currentKanbanPanel()
                     self.assertFalse(window.maybeStartOnboardingTour(panel))
-                    panel.action_start_tour.trigger()
+                    QApplication.setActiveWindow(window)
+                    panel.input_search.setFocus()
+                    QTest.keyClick(panel.input_search, Qt.Key_H, Qt.AltModifier)
+                    self.assertTrue(panel.help_menu.isVisible())
+                    QTest.keyClick(panel.help_menu, Qt.Key_Return)
                     QApplication.processEvents()
                     self.assertIsNotNone(window.onboarding_tour)
                     self.assertTrue(window.onboarding_tour.isActive())
@@ -648,14 +1450,130 @@ class UiLayoutTests(unittest.TestCase):
                     )
                     self.assertIn("Ctrl+N", panel.btn_add_board_toolbar.toolTip())
                     self.assertIn("Ctrl+F", panel.input_search.toolTip())
-                    self.assertIn("Ctrl+", panel.btn_expand_all_toolbar.toolTip())
-                    self.assertIn("Ctrl+", panel.btn_collapse_all_toolbar.toolTip())
                     self.assertFalse(hasattr(panel, "sidebar_shortcut"))
                     self.assertFalse(hasattr(panel, "save_shortcut"))
                     self.assertFalse(hasattr(panel, "add_board_shortcut"))
                 finally:
                     panel.shutdownForClose(timeout_ms=1000)
                     panel.deleteLater()
+
+    def test_expand_and_collapse_share_menu_actions_and_shortcuts(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            app = _DummyApp(temp_dir)
+            with patch.object(KanbanApp, "loadBoards", lambda self: None):
+                panel = KanbanApp(parent=None, app=app, directory=temp_dir)
+            try:
+                panel.show()
+                QApplication.setActiveWindow(panel)
+                expand = panel.action_expand_all_boards
+                collapse = panel.action_collapse_all_boards
+                self.assertFalse(expand.isEnabled())
+                self.assertFalse(collapse.isEnabled())
+                panel.addBoard("Sample", start_collapsed=True)
+                QApplication.processEvents()
+                board = panel.bui_man.boards[0]
+                self.assertTrue(expand.isEnabled())
+                self.assertFalse(collapse.isEnabled())
+                with patch.object(panel.bui_man, "showAllBoards", wraps=panel.bui_man.showAllBoards) as show, \
+                     patch.object(panel.bui_man, "hideAllBoards", wraps=panel.bui_man.hideAllBoards) as hide:
+                    self.assertIn(expand, panel.view_menu.actions())
+                    expand.trigger()
+                    self.assertTrue(board.isExpanded())
+                    self.assertTrue(collapse.isEnabled())
+                    panel.toolbar_more.menu().actions()[1].trigger()
+                    self.assertFalse(board.isExpanded())
+                    modifiers = Qt.ControlModifier | Qt.ShiftModifier | Qt.AltModifier
+                    QTest.keyClick(panel, Qt.Key_Down, modifiers)
+                    self.assertTrue(board.isExpanded())
+                    QTest.keyClick(panel, Qt.Key_Up, modifiers)
+                    self.assertFalse(board.isExpanded())
+                    self.assertEqual(show.call_count, 2)
+                    self.assertEqual(hide.call_count, 2)
+            finally:
+                panel.shutdownForClose(timeout_ms=1000)
+                panel.deleteLater()
+
+    def test_column_popup_uses_active_theme_after_switching_appearance(self):
+        self.addCleanup(setActiveTheme, getActiveTheme())
+        self.addCleanup(setActiveStylePreset, getActiveStylePreset())
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.object(KanbanApp, "loadBoards", lambda self: None):
+                panel = KanbanApp(None, _DummyApp(directory), directory)
+            try:
+                panel.show()
+                panel.addBoard("Sample")
+                column = panel.bui_man.boards[0].getColumnsWidgets()[0]
+                menu = column.getMenuBarWidget().more_button.menu()
+                for preset in ("classic gtk", "bento"):
+                    setActiveStylePreset(preset)
+                    panel.applyStylePreset(preset)
+                    for theme in ("black", "terracotta"):
+                        with self.subTest(preset=preset, theme=theme):
+                            setActiveTheme(theme)
+                            panel.applyTheme(theme)
+                            menu.popup(QPoint(10, 10))
+                            QApplication.processEvents()
+                            try:
+                                image = menu.grab().toImage()
+                                self.assertEqual(image.pixelColor(image.width() - 10, image.height() // 2),
+                                                 QColor(UI_COLORS["surface_bg"]))
+                                self.assertEqual(menu.palette().color(QPalette.WindowText),
+                                                 QColor(UI_COLORS["text_primary"]))
+                            finally:
+                                menu.close()
+            finally:
+                panel.shutdownForClose(timeout_ms=1000)
+                panel.deleteLater()
+
+    def test_board_and_column_menu_actions_confirm_and_respect_read_only(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            app = _DummyApp(temp_dir)
+            with patch.object(KanbanApp, "loadBoards", lambda self: None):
+                panel = KanbanApp(parent=None, app=app, directory=temp_dir)
+            try:
+                panel.resize(960, 600)
+                panel.show()
+                panel.addBoard("Sample")
+                QApplication.processEvents()
+                board = panel.bui_man.boards[0]
+                board.saver.delete = MagicMock()
+                column = board.getColumnsWidgets()[0]
+                header = column.getMenuBarWidget()
+                for name, value in (("Red", "#cd5c5c"), ("None", "")):
+                    header.color_action.trigger()
+                    QApplication.processEvents()
+                    self.assertTrue(header.accent_picker.isVisible())
+                    swatch = next(button for button in header.accent_picker.findChildren(QPushButton)
+                                  if button.toolTip() == name and button.isVisible())
+                    QTest.mouseClick(swatch, Qt.LeftButton)
+                    QApplication.processEvents()
+                    self.assertEqual(column.getData()["accent_color"], value)
+
+                with patch("ui.KanbanBoard.confirmBox", side_effect=[False, True]) as column_confirm, \
+                     patch("ui.KanbanApp.confirmBox", side_effect=[False, True]) as board_confirm:
+                    panel.read_only_mode = True
+                    panel.applyReadOnlyState()
+                    for action in (header.color_action, header.delete_action, board.title_bar.action_delete):
+                        self.assertFalse(action.isEnabled())
+                        action.trigger()
+                    column_confirm.assert_not_called()
+                    board_confirm.assert_not_called()
+                    panel.read_only_mode = False
+                    panel.applyReadOnlyState()
+                    header.delete_action.trigger()
+                    self.assertIn(column, board.getColumnsWidgets())
+                    header.delete_action.trigger()
+                    self.assertNotIn(column, board.getColumnsWidgets())
+                    self.assertEqual(column_confirm.call_count, 2)
+                    board.title_bar.action_delete.trigger()
+                    self.assertIn(board, panel.bui_man.boards)
+                    board.title_bar.action_delete.trigger()
+                    self.assertNotIn(board, panel.bui_man.boards)
+                    self.assertEqual(board_confirm.call_count, 2)
+                    board.saver.delete.assert_called_once()
+            finally:
+                panel.shutdownForClose(timeout_ms=1000)
+                panel.deleteLater()
 
     def test_vim_hint_codes_are_deterministic_and_prefix_safe(self):
         self.assertEqual(generateHintCodes(3), ["a", "s", "d"])
@@ -951,8 +1869,10 @@ class UiLayoutTests(unittest.TestCase):
                     QApplication.processEvents()
 
                     self.assertFalse(hasattr(window, "title_bar"))
-                    self.assertEqual(window.outer_layout.count(), 1)
-                    self.assertIs(window.outer_layout.itemAt(0).layout(), window.main_layout)
+                    self.assertFalse(window.windowFlags() & Qt.FramelessWindowHint)
+                    self.assertEqual(window.workspace_header.count(), 0)
+                    self.assertEqual(window.workspace_footer.count(), 0)
+                    self.assertIs(window.outer_layout.itemAt(1).layout(), window.main_layout)
                     self.assertEqual(window.splitter.geometry().top(), 0)
                 finally:
                     window.close()
@@ -966,13 +1886,14 @@ class UiLayoutTests(unittest.TestCase):
                 board.show()
                 QApplication.processEvents()
 
+                board.hideColumns()
+                QApplication.processEvents()
                 title_bar = board.title_bar
+                self.assertTrue(title_bar.plain_summary.isVisible())
                 title_center = title_bar.title_edit.geometry().center().y()
-                button_center = title_bar.btn_toggle_visibility.geometry().center().y()
-                summary_center = title_bar.summary_total.geometry().center().y()
-
-                self.assertLessEqual(abs(title_center - button_center), 1)
-                self.assertLessEqual(abs(title_center - summary_center), 1)
+                for control in (title_bar.btn_toggle_visibility,
+                                title_bar.density_selector, title_bar.plain_summary):
+                    self.assertLessEqual(abs(title_center - control.geometry().center().y()), 1)
                 self.assertGreater(title_bar.title_edit.height(), title_bar.btn_toggle_visibility.height())
                 self.assertLessEqual(title_bar.height(), 54)
                 self.assertLessEqual(
@@ -1259,6 +2180,165 @@ class UiLayoutTests(unittest.TestCase):
                     panel.shutdownForClose(timeout_ms=1000)
                     panel.deleteLater()
 
+    def test_first_compact_preview_click_opens_hydrated_replacement(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            app = _DummyApp(temp_dir)
+            with patch.object(KanbanApp, "loadBoards", lambda self: None):
+                panel = KanbanApp(parent=None, app=app, directory=temp_dir)
+            try:
+                panel.addBoard(
+                    "Lazy Board",
+                    board_payload={
+                        "board_name": "Lazy Board",
+                        "board_id": "lazy-board",
+                        "columns": [{"column_name": "To Do", "tasks": [
+                            {"task_id": "preview-task", "text": "Summary\n\nFull Markdown."},
+                        ]}],
+                    },
+                    lazy_hydration=True,
+                    start_collapsed=True,
+                )
+                board = panel.bui_man.boards[0]
+                board.setCardDensity("compact")
+                board.setPreparedTaskViews(
+                    prepareBoardTaskViews(board._storedColumnsData(), base_path=temp_dir)
+                )
+                panel.startIdleBoardHydration()
+                panel._onIdleHydrationQuietElapsed()
+                panel.processNextHydrationBoard()
+                panel.hydrate_board_timer.stop()
+                self.assertTrue(board.isPreviewReady())
+                preview = board.getColumnsWidgets()[0].getTasksWidgets()[0]
+                self.assertIsInstance(preview, TaskPreviewWidget)
+                before = board.getData()
+
+                preview.compact_disclosure.toggle.click()
+                panel.processNextHydrationBoard()
+                panel.hydrate_board_timer.stop()
+
+                card = board.getColumnsWidgets()[0].getTasksWidgets()[0]
+                self.assertIsInstance(card, DraggableTask)
+                self.assertTrue(card.isCompactExpanded())
+                self.assertEqual(card.getViewer().toPlainText(), "Summary\nFull Markdown.")
+                self.assertEqual(board.getData(), before)
+            finally:
+                panel.shutdownForClose(timeout_ms=1000)
+                panel.deleteLater()
+
+    def test_add_card_from_nonfirst_preview_column_waits_for_hydration(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            with patch.object(KanbanApp, "loadBoards", lambda self: None):
+                panel = KanbanApp(parent=None, app=_DummyApp(temp_dir), directory=temp_dir)
+            try:
+                panel.show()
+                panel.addBoard(
+                    "Lazy Board",
+                    board_payload={
+                        "board_name": "Lazy Board",
+                        "board_id": "lazy-board",
+                        "columns": [
+                            {"column_id": "backlog", "column_name": "Backlog", "tasks": [
+                                {"task_id": "keep-backlog", "text": "Keep this card"},
+                            ]},
+                            {"column_id": "review", "column_name": "Review", "tasks": [
+                                {"task_id": "keep-review", "text": "Keep this card too"},
+                            ]},
+                        ],
+                    },
+                    lazy_hydration=True,
+                    start_collapsed=True,
+                )
+                board = panel.bui_man.boards[0]
+                board.setPreparedTaskViews(
+                    prepareBoardTaskViews(board._storedColumnsData(), base_path=temp_dir)
+                )
+                self.assertTrue(board.beginHydration(mode=board.HYDRATION_WARMING))
+                while not board.hydrateStep(max_columns=2, max_tasks=25):
+                    pass
+                self.assertTrue(board.isPreviewReady())
+
+                backlog, review = board.getColumnsWidgets()
+                self.assertIsInstance(review.getTasksWidgets()[0], TaskPreviewWidget)
+                review.getMenuBarWidget().action_add_card_here.trigger()
+                self.assertEqual(panel._pending_add_board_id, board.board_id)
+                self.assertEqual(panel._pending_add_column_id, "review")
+                self.assertEqual(len(review.getTasksWidgets()), 1)
+
+                for _ in range(4):
+                    if board.isHydrated():
+                        break
+                    panel.processNextHydrationBoard()
+                    panel.hydrate_board_timer.stop()
+
+                self.assertTrue(board.isHydrated())
+                cards = board.getColumnsWidgets()[1].getTasksWidgets()
+                self.assertEqual([card.getData()["task_id"] for card in cards[:1]], ["keep-review"])
+                self.assertEqual(len(cards), 2)
+                self.assertEqual(sum(card.wgtMarkdownStackedWidget().isEditor() for card in cards), 1)
+                self.assertTrue(cards[-1].wgtMarkdownStackedWidget().isEditor())
+                self.assertEqual(len(backlog.getTasksWidgets()), 1)
+            finally:
+                panel.shutdownForClose(timeout_ms=1000)
+                panel.close()
+                panel.deleteLater()
+
+    def test_preview_card_edit_opens_markdown_editor_after_hydration(self):
+        original_style = getActiveStylePreset()
+        self.addCleanup(setActiveStylePreset, original_style)
+        for style in ("classic gtk", "bento"):
+            for density in ("detailed", "compact"):
+                with self.subTest(style=style, density=density), tempfile.TemporaryDirectory() as temp_dir:
+                    setActiveStylePreset(style)
+                    app = _DummyApp(temp_dir)
+                    with patch.object(KanbanApp, "loadBoards", lambda self: None):
+                        panel = KanbanApp(parent=None, app=app, directory=temp_dir)
+                    try:
+                        panel.addBoard(
+                            "Lazy Board",
+                            board_payload={
+                                "board_name": "Lazy Board",
+                                "board_id": "lazy-board",
+                                "columns": [{"column_name": "To Do", "tasks": [
+                                    {"task_id": "preview-task", "text": "Summary\n\nFull Markdown."},
+                                ]}],
+                            },
+                            lazy_hydration=True,
+                            start_collapsed=True,
+                        )
+                        board = panel.bui_man.boards[0]
+                        board.setCardDensity(density)
+                        board.setPreparedTaskViews(
+                            prepareBoardTaskViews(board._storedColumnsData(), base_path=temp_dir)
+                        )
+                        panel.startIdleBoardHydration()
+                        panel._onIdleHydrationQuietElapsed()
+                        panel.processNextHydrationBoard()
+                        panel.hydrate_board_timer.stop()
+                        panel.resize(960, 600)
+                        panel.show()
+                        board.showColumns()
+                        preview = board.getColumnsWidgets()[0].getTasksWidgets()[0]
+                        self.assertIsInstance(preview, TaskPreviewWidget)
+                        self.assertNotEqual(preview.viewer.viewport().cursor().shape(), Qt.OpenHandCursor)
+
+                        if density == "compact":
+                            preview.compact_disclosure.actions.menu().actions()[0].trigger()
+                        else:
+                            QTest.mouseDClick(preview.viewer.viewport(), Qt.LeftButton)
+                        panel.processNextHydrationBoard()
+                        panel.hydrate_board_timer.stop()
+
+                        card = board.getColumnsWidgets()[0].getTasksWidgets()[0]
+                        self.assertIsInstance(card, DraggableTask)
+                        self.assertTrue(card.wgtMarkdownStackedWidget().isEditor())
+                        self.assertTrue(card.getEditor().acceptRichText())
+                        self.assertEqual(card.getEditor().toPlainText(), "Summary\nFull Markdown.")
+                        self.assertTrue(card.format_button.isVisible())
+                        self.assertTrue(card.editor_menu_button.isVisible())
+                    finally:
+                        panel.shutdownForClose(timeout_ms=1000)
+                        panel.deleteLater()
+
     def test_unloaded_board_expand_requests_hydration_and_requires_second_click(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             app = _DummyApp(temp_dir)
@@ -1511,6 +2591,198 @@ class UiLayoutTests(unittest.TestCase):
                     panel.shutdownForClose(timeout_ms=1000)
                     panel.deleteLater()
 
+    def test_switching_to_compact_shrinks_the_board_body(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            board = CollapsibleKanbanBoard(
+                "Resize", None, _DummyApp(temp_dir),
+                column_data=[{"column_name": "To Do", "tasks": [
+                    {"text": "Title\n\n" + "\n\n".join(["A full paragraph"] * 15)},
+                ]}],
+            )
+            try:
+                board.resize(1350, 720)
+                board.show()
+                QTest.qWait(100)
+                detailed_height = board.body_container.height()
+                board.setCardDensity("compact")
+                QTest.qWait(100)
+                self.assertLess(board.body_container.height(), detailed_height)
+                board.setCardDensity("detailed")
+                QTest.qWait(100)
+                self.assertEqual(board.body_container.height(), detailed_height)
+            finally:
+                board.deleteLater()
+
+    def test_viewer_cursor_and_drag_gestures(self):
+        original_style = getActiveStylePreset()
+        self.addCleanup(setActiveStylePreset, original_style)
+
+        def send(widget, kind, pos, button, buttons, modifiers=Qt.NoModifier):
+            event = QMouseEvent(kind, QPointF(pos), QPointF(widget.mapToGlobal(pos)),
+                                button, buttons, modifiers)
+            QApplication.sendEvent(widget, event)
+
+        for style in ("classic gtk", "bento"):
+            with self.subTest(style=style), tempfile.TemporaryDirectory() as directory:
+                setActiveStylePreset(style)
+                with patch.object(KanbanApp, "loadBoards", lambda self: None):
+                    panel = KanbanApp(None, _DummyApp(directory), directory)
+                try:
+                    panel.resize(1120, 700)
+                    panel.show()
+                    panel.addBoard("Drag gestures", board_payload={
+                        "board_id": "drag-gestures", "board_name": "Drag gestures",
+                        "columns": [{"column_name": "Source", "tasks": [
+                            {"text": "A heading wide enough to test selecting rendered text"},
+                        ]}, {"column_name": "Target", "tasks": []}],
+                    })
+                    QApplication.processEvents()
+                    board = panel.bui_man.boards[0]
+                    card = board.getColumnsWidgets()[0].getTasksWidgets()[0]
+                    viewer = card.getViewer()
+                    viewport = viewer.viewport()
+                    self.assertFalse(viewport.acceptDrops())
+                    start, end = QPoint(28, 9), QPoint(130, 9)
+                    move = QEvent.MouseMove
+                    press, release = QEvent.MouseButtonPress, QEvent.MouseButtonRelease
+                    left, none = Qt.LeftButton, Qt.NoButton
+                    with patch("ui.KanbanTask.QDrag") as drag:
+                        drag.return_value.exec_.return_value = Qt.IgnoreAction
+                        send(viewport, move, start, none, none)
+                        self.assertEqual(viewport.cursor().shape(), Qt.OpenHandCursor)
+                        send(viewport, press, start, left, left)
+                        self.assertEqual(viewport.cursor().shape(), Qt.ClosedHandCursor)
+                        send(viewport, move, start + QPoint(1, 0), none, left)
+                        send(viewport, release, start, left, none)
+                        drag.assert_not_called()
+                        self.assertEqual(viewport.cursor().shape(), Qt.OpenHandCursor)
+
+                        selection_start = viewer.cursorForPosition(start).position()
+                        send(viewport, press, start, left, left, Qt.ShiftModifier)
+                        send(viewport, move, end, none, left, Qt.ShiftModifier)
+                        send(viewport, release, end, left, none, Qt.ShiftModifier)
+                        self.assertEqual(viewer.textCursor().selectionStart(), selection_start)
+                        self.assertTrue(viewer.textCursor().hasSelection())
+                        drag.assert_not_called()
+
+                        send(viewport, press, start, left, left)
+                        send(viewport, move, end, none, left)
+                        send(viewport, release, end, left, none)
+                        drag.assert_called_once_with(card)
+                        drag.return_value.exec_.assert_called_once_with(Qt.MoveAction)
+                        self.assertFalse(viewer.textCursor().hasSelection())
+                        self.assertFalse(any(column.dropEnabled for column in board.getColumnsWidgets()))
+                        self.assertEqual(viewport.cursor().shape(), Qt.OpenHandCursor)
+
+                        QTest.mouseDClick(viewport, left, pos=start)
+                        self.assertTrue(card.getEditor().acceptRichText())
+                        card.source_action.trigger()
+                        card.preview_action.trigger()
+                        self.assertIs(card.wgtMarkdownStackedWidget().currentWidget(), viewer)
+                        send(viewport, press, start, left, left)
+                        send(viewport, move, end, none, left)
+                        send(viewport, release, end, left, none)
+                        self.assertEqual(drag.call_count, 1)
+                        card.leaveEditorMode()
+
+                        board.setCardDensity("compact")
+                        QApplication.processEvents()
+                        title = card.compact_disclosure.title
+                        send(title, press, QPoint(3, 8), left, left)
+                        send(title, move, QPoint(65, 8), none, left)
+                        send(title, release, QPoint(65, 8), left, none)
+                        self.assertEqual(drag.call_count, 2)
+                        panel.read_only_mode = True
+                        panel.applyReadOnlyState()
+                        self.assertEqual(title.cursor().shape(), Qt.ArrowCursor)
+                        send(title, press, QPoint(3, 8), left, left)
+                        send(title, move, QPoint(65, 8), none, left)
+                        send(title, release, QPoint(65, 8), left, none)
+                        self.assertEqual(drag.call_count, 2)
+                finally:
+                    panel.shutdownForClose(timeout_ms=1000)
+                    panel.deleteLater()
+
+    def test_density_keeps_full_card_and_order_through_drop_and_save(self):
+        """Move a card through the normal drop handler and check the persisted payload."""
+        import json
+        from pathlib import Path
+
+        from PyQt5.QtCore import QPoint
+        from common.common import Saver
+        from ui.utils import mimeDataFromDraggableTask
+
+        for density in ("detailed", "compact"):
+            with self.subTest(density=density), tempfile.TemporaryDirectory() as temp_dir:
+                app = _DummyApp(temp_dir)
+                app.getNewSaver = Saver
+                text = "# Move me\n\nA searchable body with ![diagram](_assets/diagram.png)."
+                with patch.object(KanbanApp, "loadBoards", lambda self: None):
+                    panel = KanbanApp(parent=None, app=app, directory=temp_dir)
+                try:
+                    panel.resize(1280, 720)
+                    panel.show()
+                    panel.addBoard(
+                        "Move test",
+                        board_payload={
+                            "board_id": "move-test",
+                            "board_name": "Move test",
+                            "columns": [
+                                {"column_name": "Source", "tasks": [
+                                    {"task_id": "move-1", "text": text,
+                                     "priority": "high", "due": "2027-02-01"},
+                                ]},
+                                {"column_name": "Target", "tasks": [
+                                    {"task_id": "keep-2", "text": "Existing task"},
+                                ]},
+                            ],
+                        },
+                    )
+                    board = panel.bui_man.boards[0]
+                    payload = board.getData()
+                    board.setCardDensity(density)
+                    self.assertEqual(board.getData(), payload)
+                    QApplication.processEvents()
+                    source, target = board.getColumnsWidgets()
+                    card = source.getTasksWidgets()[0]
+                    event = MagicMock()
+                    event.source.return_value = card
+                    event.mimeData.return_value = mimeDataFromDraggableTask(card)
+                    event.pos.return_value = QPoint(8, 0)
+                    target.dragEnterEvent(event)
+                    target.dropEvent(event)
+                    self.assertEqual(event.acceptProposedAction.call_count, 2)
+                    self.assertFalse(source.getTasksWidgets())
+                    self.assertEqual(len(target.getTasksWidgets()), 2)
+                    self.assertTrue(panel.flushPendingSaves(timeout_ms=3000))
+
+                    saved = json.loads(Path(temp_dir, "move-test.json").read_text(encoding="utf-8"))
+                    tasks = saved["columns"][1]["tasks"]
+                    self.assertEqual([t["task_id"] for t in tasks], ["move-1", "keep-2"])
+                    self.assertEqual([t["position"] for t in tasks], [0, 1])
+                    self.assertEqual(tasks[0]["text"], text)
+                    self.assertEqual(tasks[0]["priority"], "high")
+                    self.assertEqual(tasks[0]["due"], "2027-02-01")
+                    self.assertEqual(saved["columns"][0]["tasks"], [])
+
+                    moved = target.getTasksWidgets()[0]
+                    event.source.return_value = moved
+                    event.mimeData.return_value = mimeDataFromDraggableTask(moved)
+                    event.pos.return_value = QPoint(8, target.height() + 1)
+                    target.dropEvent(event)
+                    self.assertEqual([task.getData()["task_id"] for task in target.getTasksWidgets()],
+                                     ["keep-2", "move-1"])
+
+                    panel.addBoard("Other board", column_data=[{"column_name": "Rejected", "tasks": []}])
+                    other = panel.bui_man.boards[-1].getColumnsWidgets()[0]
+                    other.dropEvent(event)
+                    event.ignore.assert_called_once()
+                    self.assertFalse(other.getTasksWidgets())
+                    self.assertEqual(len(target.getTasksWidgets()), 2)
+                finally:
+                    panel.shutdownForClose(timeout_ms=1000)
+                    panel.deleteLater()
+
     def test_column_apply_menu_scale_preserves_existing_task_width(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             app = _DummyApp(temp_dir)
@@ -1546,11 +2818,14 @@ class UiLayoutTests(unittest.TestCase):
 
                     target_column = board.getColumnByTitle("In-Progress")
                     task = target_column.getTasksWidgets()[0]
-                    expected_width = (
-                        target_column._current_column_width
-                        - target_column.tasks_layout.contentsMargins().left()
-                        - target_column.tasks_layout.contentsMargins().right()
-                    )
+                    first, second = board.getColumnByTitle("Todo").getTasksWidgets()
+                    self.assertEqual(second.y() - first.geometry().bottom() - 1, 12)
+                    self.assertEqual(task.y() - target_column.getMenuBarWidget().height(), 10)
+                    left = task.geometry().left() - target_column.contentsRect().left()
+                    right = target_column.contentsRect().right() - task.geometry().right()
+                    self.assertEqual((left, right), (10, 10))
+                    self.assertEqual(first.y(), task.y())
+                    expected_width = target_column.contentsRect().width() - 20
                     width_before = task.width()
 
                     target_column.applyMenuScale(app.getMenuScale())
@@ -1561,6 +2836,14 @@ class UiLayoutTests(unittest.TestCase):
                                          + margins.left() + margins.right(), task.width())
                     self.assertEqual(width_before, expected_width)
                     self.assertEqual(task.width(), width_before)
+                    new_task = target_column.insertTaskAt("New card", emit_signal=False)
+                    self.assertEqual(new_task.width(), expected_width)
+                    board.setCardDensity("compact")
+                    QApplication.instance().processEvents()
+                    board._refreshLayout()
+                    QApplication.instance().processEvents()
+                    self.assertEqual(second.y() - first.geometry().bottom() - 1, 5)
+                    self.assertEqual(task.y() - target_column.getMenuBarWidget().height(), 10)
                 finally:
                     panel.shutdownForClose(timeout_ms=1000)
                     panel.deleteLater()
@@ -1594,14 +2877,13 @@ class UiLayoutTests(unittest.TestCase):
                     column = board.getColumnByTitle("In-Progress")
                     task = column.getTasksWidgets()[0]
                     expected_width = (
-                        column._current_column_width
+                        column.contentsRect().width()
                         - column.tasks_layout.contentsMargins().left()
                         - column.tasks_layout.contentsMargins().right()
                     )
                     width_before = task.width()
 
-                    task._hovering = True
-                    task.updateActionVisibility()
+                    QTest.mouseMove(task, task.rect().center())
                     QApplication.instance().processEvents()
 
                     margins = task.layout().contentsMargins()
@@ -1724,13 +3006,217 @@ class UiLayoutTests(unittest.TestCase):
             dummy_app = _DummyApp(temp_dir)
             dialog = SettingsDialog(dummy_app)
             try:
-                dialog.spin_ui_font_scale.setValue(1.15)
+                dialog.spin_ui_font_scale.setValue(115)
                 self.assertEqual(dummy_app.getUiFontScale(), 1.15)
                 dialog._headingFontChanged(QFont("Arial"))
                 self.assertEqual(dummy_app.getBoardHeadingFontFamily(), "Arial")
             finally:
                 dialog.close()
                 dialog.deleteLater()
+
+    def test_settings_scales_are_percent_controls_and_store_factors(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            app = _DummyApp(temp_dir)
+            dialog = SettingsDialog(app)
+            try:
+                dialog.spin_menu_scale.setValue(120)
+                dialog.spin_card_scale.setValue(125)
+                dialog.spin_ui_font_scale.setValue(110)
+                self.assertEqual(app.getMenuScale(), 1.2)
+                self.assertEqual(app.getCardFontScale(), 1.25)
+                self.assertEqual(app.getUiFontScale(), 1.1)
+                for control in (dialog.spin_menu_scale, dialog.spin_card_scale, dialog.spin_ui_font_scale):
+                    self.assertEqual(control.suffix(), "%")
+                    self.assertEqual(control.decimals(), 0)
+            finally:
+                dialog.close()
+                dialog.deleteLater()
+
+    def test_ui_scale_field_displays_clamped_applied_value(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            app = _DummyApp(temp_dir)
+            dialog = SettingsDialog(app)
+            try:
+                from ui.const import clampUiFontScale
+
+                app.setUiFontScale = lambda value: setattr(app, "ui_font_scale", clampUiFontScale(value))
+                dialog.spin_ui_font_scale.setValue(117)
+                self.assertEqual(app.getUiFontScale(), 1.15)
+                self.assertEqual(dialog.spin_ui_font_scale.value(), 115)
+            finally:
+                dialog.close()
+                dialog.deleteLater()
+
+    def test_global_column_types_dialog_keeps_dirty_advanced_draft(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            app = _DummyApp(temp_dir)
+            dialog = SettingsDialog(app)
+            try:
+                draft = json.loads(dialog.editor_raw_config.toPlainText())
+                draft["MenuScale"] = 1.2
+                text = json.dumps(draft, indent=2)
+                dialog.editor_raw_config.setPlainText(text)
+                fake_editor = MagicMock()
+                fake_editor.exec_.return_value = 1
+                with patch("ui.dialogs.GlobalColumnTypesDialog", return_value=fake_editor):
+                    dialog._openGlobalColumnTypesDialog()
+                self.assertEqual(dialog.editor_raw_config.toPlainText(), text)
+                self.assertTrue(dialog.btn_apply_config.isEnabled())
+            finally:
+                dialog.close()
+                dialog.deleteLater()
+
+    def test_missing_heading_font_uses_resolved_ordered_fallback(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            app = _DummyApp(temp_dir)
+            app.board_heading_font_family = "KanbanPMS Missing Test Font"
+            dialog = SettingsDialog(app)
+            try:
+                resolved = getResolvedBoardHeadingFontFamily(app.getBoardHeadingFontFamily())
+                self.assertEqual(dialog.font_heading.currentFont().family(), resolved)
+                self.assertIn(resolved, dialog.lbl_heading_status.text())
+                self.assertIn("unavailable", dialog.lbl_heading_status.text())
+            finally:
+                dialog.close()
+                dialog.deleteLater()
+
+    def test_advanced_draft_refreshes_when_opened_and_apply_tracks_semantic_edits(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            app = _DummyApp(temp_dir)
+            dialog = SettingsDialog(app)
+            try:
+                dialog.tabs.setCurrentWidget(dialog.advanced_tab)
+                self.assertFalse(dialog.btn_apply_config.isEnabled())
+                app.config.snapshot["MenuScale"] = 1.3
+                dialog.tabs.setCurrentWidget(dialog.appearance_tab)
+                dialog.tabs.setCurrentWidget(dialog.advanced_tab)
+                self.assertEqual(json.loads(dialog.editor_raw_config.toPlainText())["MenuScale"], 1.3)
+                self.assertFalse(dialog.btn_apply_config.isEnabled())
+                draft = json.loads(dialog.editor_raw_config.toPlainText())
+                draft["MenuScale"] = 1.2
+                dialog.editor_raw_config.setPlainText(json.dumps(draft, indent=2))
+                self.assertTrue(dialog.btn_apply_config.isEnabled())
+                dialog.editor_raw_config.setPlainText(json.dumps(draft, separators=(",", ":")))
+                self.assertTrue(dialog.btn_apply_config.isEnabled())
+                draft["MenuScale"] = 1.3
+                dialog.editor_raw_config.setPlainText(json.dumps(draft, indent=4))
+                self.assertFalse(dialog.btn_apply_config.isEnabled())
+            finally:
+                dialog.close()
+                dialog.deleteLater()
+
+    def test_advanced_apply_merges_disjoint_live_and_draft_changes(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            app = _DummyApp(temp_dir)
+            dialog = SettingsDialog(app)
+            try:
+                draft = json.loads(dialog.editor_raw_config.toPlainText())
+                draft["MenuScale"] = 1.2
+                dialog.editor_raw_config.setPlainText(json.dumps(draft))
+                app.config.snapshot["CardFontScale"] = 1.3
+                dialog.applyRawConfig()
+                self.assertEqual(app.config.snapshot["MenuScale"], 1.2)
+                self.assertEqual(app.config.snapshot["CardFontScale"], 1.3)
+            finally:
+                dialog.close()
+                dialog.deleteLater()
+
+    def test_incomplete_advanced_draft_survives_tab_switch_and_apply(self):
+        with tempfile.TemporaryDirectory() as directory:
+            app = _DummyApp(directory)
+            dialog = SettingsDialog(app)
+            try:
+                dialog.tabs.setCurrentWidget(dialog.advanced_tab)
+                dialog.editor_raw_config.clear()
+                dialog.tabs.setCurrentWidget(dialog.appearance_tab)
+                dialog.tabs.setCurrentWidget(dialog.advanced_tab)
+                self.assertEqual(dialog.editor_raw_config.toPlainText(), "")
+                with patch.object(app, "replaceConfig") as replace, patch("ui.dialogs.errorBox") as error:
+                    dialog.btn_apply_config.click()
+                    replace.assert_not_called()
+                    error.assert_called_once()
+            finally:
+                dialog.close()
+                dialog.deleteLater()
+
+    def test_advanced_conflict_cancel_preserves_draft_and_live_config(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            app = _DummyApp(temp_dir)
+            dialog = SettingsDialog(app)
+            try:
+                draft = json.loads(dialog.editor_raw_config.toPlainText())
+                draft["MenuScale"] = 1.2
+                text = json.dumps(draft, indent=2)
+                dialog.editor_raw_config.setPlainText(text)
+                app.config.snapshot["MenuScale"] = 1.4
+                with patch.object(dialog, "_chooseConfigConflictResolution", return_value="cancel") as choose:
+                    dialog.applyRawConfig()
+                choose.assert_called_once_with([("MenuScale",)])
+                self.assertEqual(dialog.editor_raw_config.toPlainText(), text)
+                self.assertTrue(dialog.btn_apply_config.isEnabled())
+                self.assertEqual(app.config.snapshot["MenuScale"], 1.4)
+            finally:
+                dialog.close()
+                dialog.deleteLater()
+
+    def test_advanced_conflict_dialog_applies_selected_value_and_independent_edits(self):
+        for label, expected in (("Use Current", 1.4), ("Use Draft", 1.2)):
+            with self.subTest(choice=label), tempfile.TemporaryDirectory() as directory:
+                app = _DummyApp(directory)
+                dialog = SettingsDialog(app)
+                try:
+                    draft = json.loads(dialog.editor_raw_config.toPlainText())
+                    draft.update(MenuScale=1.2, CloseToTray=True)
+                    dialog.editor_raw_config.setPlainText(json.dumps(draft))
+                    app.config.snapshot.update(MenuScale=1.4, CardFontScale=1.3)
+
+                    def choose():
+                        box = dialog.findChild(QMessageBox)
+                        for button in box.buttons():
+                            if button.text() == label:
+                                button.click()
+                                return
+                        box.reject()
+
+                    QTimer.singleShot(0, choose)
+                    dialog.applyRawConfig()
+                    self.assertEqual(app.config.snapshot["MenuScale"], expected)
+                    self.assertEqual(app.config.snapshot["CardFontScale"], 1.3)
+                    self.assertTrue(app.config.snapshot["CloseToTray"])
+                    self.assertFalse(dialog.btn_apply_config.isEnabled())
+                finally:
+                    dialog.close()
+                    dialog.deleteLater()
+
+    def test_config_merge_keeps_dotted_keys_and_nested_deletions(self):
+        base = {"user.key": {"remove": 1, "conflict": 1}, "keep": 1}
+        live = {"user.key": {"conflict": 2}, "keep": 1}
+        draft = {"user.key": {"remove": 1, "conflict": 3}, "keep": 2}
+
+        merged, conflicts = SettingsDialog._mergeConfigSnapshots(base, live, draft)
+        self.assertEqual(conflicts, [("user.key", "conflict")])
+        self.assertEqual(merged, {"user.key": {"conflict": 3}, "keep": 2})
+
+        current, current_conflicts = SettingsDialog._mergeConfigSnapshots(
+            base, live, draft, conflict_choice="current"
+        )
+        self.assertEqual(current_conflicts, [("user.key", "conflict")])
+        self.assertEqual(current, {"user.key": {"conflict": 2}, "keep": 2})
+
+    def test_config_merge_resolves_conflicting_deletion_by_selected_side(self):
+        base = {"user.key": {"entry": {"value": 1}}}
+        live = {"user.key": {}}
+        draft = {"user.key": {"entry": {"value": 2}}}
+
+        current, conflicts = SettingsDialog._mergeConfigSnapshots(
+            base, live, draft, conflict_choice="current"
+        )
+        self.assertEqual(conflicts, [("user.key", "entry")])
+        self.assertEqual(current, {"user.key": {}})
+        draft_result, _ = SettingsDialog._mergeConfigSnapshots(
+            base, live, draft, conflict_choice="draft"
+        )
+        self.assertEqual(draft_result, draft)
 
     def test_settings_dialog_shows_appearance_feedback_and_themed_color_picker(self):
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -1762,9 +3248,9 @@ class UiLayoutTests(unittest.TestCase):
                 self.assertIn("QTabWidget::pane", dialog.styleSheet())
                 self.assertIn("QDialog", getSettingsDialogStyle(1.0))
                 self.assertNotIn("border-left: 4px", getColumnFrameStyle("Todo", 1.0, accent_color="#cd5c5c"))
-                self.assertIn('actionRole="danger"', getColumnMenuBarStyle(1.0, "#cd5c5c"))
-                self.assertNotIn("Consolas", getTaskMetadataChipStyle(1.0, "tag"))
-                self.assertNotIn("#cd5c5c", getTaskCardStyle(1.0, accent_color="#cd5c5c"))
+                self.assertIn("border-left: 2px solid #cd5c5c", getColumnMenuBarStyle(1.0, "#cd5c5c"))
+                self.assertNotIn("Consolas", getTaskMetadataChipStyle("tag"))
+                self.assertNotIn("#cd5c5c", getTaskCardStyle(1.0))
             finally:
                 dialog.close()
                 dialog.deleteLater()
@@ -1883,7 +3369,7 @@ class UiLayoutTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             backup_dir = os.path.join(temp_dir, "backups")
             os.makedirs(backup_dir, exist_ok=True)
-            archive_path = os.path.join(backup_dir, "kanbanpms-backup-test.zip")
+            archive_path = os.path.join(backup_dir, "kanbanpms-backup-20261201T120000000000Z-00000000.zip")
             with open(archive_path, "wb") as handle:
                 handle.write(b"zip")
             dummy_app = _DummyApp(temp_dir)

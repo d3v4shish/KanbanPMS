@@ -1,13 +1,15 @@
 import os
 import shutil
 
-from PyQt5.QtCore import Qt, QRect, QThread, QTimer, pyqtSignal
+from PyQt5.QtCore import Qt, QDate, QRect, QThread, QTimer, QUrl, pyqtSignal
+from PyQt5.QtGui import QColor, QDesktopServices
 from PyQt5.QtWidgets import (
     QApplication,
     QAction,
     QHBoxLayout,
     QLabel,
     QMenu,
+    QMessageBox,
     QPushButton,
     QProgressDialog,
     QStackedWidget,
@@ -58,7 +60,6 @@ class BackupWorker(QThread):
 class CategoryButtons(QWidget):
     clickedFolder = pyqtSignal(str)
     addCategoryRequested = pyqtSignal()
-    deleteCategoryRequested = pyqtSignal(str)
 
     def __init__(self, parent, app, folders):
         super().__init__()
@@ -81,8 +82,7 @@ class CategoryButtons(QWidget):
         self.vbox.setContentsMargins(10, 12, 10, 10)
         self.vbox.setSpacing(10)
 
-        self.lbl_product = QLabel(APP_NAME.upper())
-        self.lbl_categories = QLabel("CATEGORIES")
+        self.lbl_categories = QLabel("Categories")
         self.category_scroll = QScrollArea(self)
         self.category_scroll.setWidgetResizable(True)
         self.category_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
@@ -94,25 +94,12 @@ class CategoryButtons(QWidget):
         self.buttons_layout.setContentsMargins(0, 0, 0, 0)
         self.buttons_layout.setSpacing(6)
 
-        self.lbl_actions = QLabel("ACTIONS")
-        self.btn_add_category = QPushButton("")
-        self.btn_delete_category = QPushButton("")
+        self.btn_add_category = QPushButton("New Category")
         self.btn_add_category.setToolTip("Create a new category for grouping boards.")
-        self.btn_delete_category.setToolTip("Delete the selected category and its boards.")
         self.btn_add_category.setCursor(Qt.PointingHandCursor)
-        self.btn_delete_category.setCursor(Qt.PointingHandCursor)
-
-        self.footer_layout = QHBoxLayout()
-        self.footer_layout.setContentsMargins(0, 0, 0, 0)
-        self.footer_layout.setSpacing(8)
-        self.footer_layout.addWidget(self.btn_add_category)
-        self.footer_layout.addWidget(self.btn_delete_category)
-
-        self.vbox.addWidget(self.lbl_product)
+        self.buttons_layout.addWidget(self.btn_add_category)
         self.vbox.addWidget(self.lbl_categories)
         self.vbox.addWidget(self.category_scroll, 1)
-        self.vbox.addWidget(self.lbl_actions)
-        self.vbox.addLayout(self.footer_layout)
         self.setLayout(self.vbox)
 
         for folder in self.folders:
@@ -120,14 +107,17 @@ class CategoryButtons(QWidget):
 
     def addHandler(self):
         self.btn_add_category.clicked.connect(lambda _: self.addCategoryRequested.emit())
-        self.btn_delete_category.clicked.connect(lambda _: self.requestDeleteSelected())
 
     def _createCategoryButton(self, folder):
         button = SelectableButton(folder)
         button.setToolTip(f'Open "{folder}" category.')
         button.clickedButton.connect(self.selectAndEmit)
         self.buttons.append(button)
-        self.buttons_layout.addWidget(button)
+        add_index = self.buttons_layout.indexOf(self.btn_add_category)
+        if add_index >= 0:
+            self.buttons_layout.insertWidget(add_index, button)
+        else:
+            self.buttons_layout.addWidget(button)
         return button
 
     def _getButton(self, folder):
@@ -143,16 +133,9 @@ class CategoryButtons(QWidget):
                 btn.deselectButton()
         self.clickedFolder.emit(folder)
 
-    def requestDeleteSelected(self):
-        if self.selected_folder:
-            self.deleteCategoryRequested.emit(self.selected_folder)
-
     def clickDefault(self):
         if self.buttons:
             self.buttons[0].click()
-
-    def getSelectedFolder(self):
-        return self.selected_folder
 
     def selectFolder(self, folder):
         button = self._getButton(folder)
@@ -185,16 +168,12 @@ class CategoryButtons(QWidget):
     def applyMenuScale(self, scale):
         for btn in self.buttons:
             btn.applyMenuScale(scale)
-        self.lbl_product.setStyleSheet(getSidebarBrandStyle(scale))
         self.lbl_categories.setStyleSheet(getSidebarSectionLabelStyle(scale))
-        self.lbl_actions.setStyleSheet(getSidebarSectionLabelStyle(scale))
-        self.btn_add_category.setStyleSheet(getSidebarActionButtonStyle(scale, role="primary"))
-        self.btn_delete_category.setStyleSheet(getSidebarActionButtonStyle(scale, role="danger"))
-        icon_size = max(14, int(round(16 * clampMenuScale(scale))))
+        self.vbox.setSpacing(6)
+        self.btn_add_category.setStyleSheet(getClassicCategoryRowStyle(clampMenuScale(scale), action=True))
+        icon_size = max(14, round(16 * clampMenuScale(scale)))
         applyIcon(self.btn_add_category, "add", icon_size, color=getIconTint(role="primary"))
-        applyIcon(self.btn_delete_category, "delete", icon_size, color=getIconTint(role="danger"))
-        self.buttons_layout.setSpacing(max(6, int(round(6 * clampMenuScale(scale)))))
-        self.footer_layout.setSpacing(max(8, int(round(8 * clampMenuScale(scale)))))
+        self.buttons_layout.setSpacing(max(4, round(4 * clampMenuScale(scale))))
 
     def applyTheme(self, _theme):
         self.applyMenuScale(self.app.getMenuScale())
@@ -231,6 +210,7 @@ class MainWindow(QWidget):
         self.app = app
         self.categories = app.getConfig().getCategories()
         self.right_panels = {}
+        self._chrome_panel = None
         self.backup_timer = None
         self.backup_service = None
         self._backup_worker = None
@@ -260,6 +240,19 @@ class MainWindow(QWidget):
             self.app.registerDesktopIntegrationListener(self.applyDesktopIntegration)
         self.applyWindowChrome()
         self.applyResponsiveLayout(self.width())
+        self._last_due_date = QDate.currentDate()
+        self._due_date_timer = QTimer(self)
+        self._due_date_timer.timeout.connect(self._checkDueDateRollover)
+        self._due_date_timer.start(60_000)
+
+    def _checkDueDateRollover(self):
+        """Update loaded panels once when the local calendar day changes."""
+        today = QDate.currentDate()
+        if today == self._last_due_date:
+            return
+        self._last_due_date = today
+        for panel in self.right_panels.values():
+            panel.refreshDueDates()
 
     @staticmethod
     def getInitialWindowGeometry():
@@ -284,6 +277,7 @@ class MainWindow(QWidget):
         self.splitter.initializeSizes()
         self.splitter.setStretchFactor(0, 0)
         self.splitter.setStretchFactor(1, 1)
+        self.splitter.splitterMoved.connect(self._sidebarMoved)
         self._sidebar_init_timer = QTimer(self)
         self._sidebar_init_timer.setSingleShot(True)
         self._sidebar_init_timer.timeout.connect(self._initializeSidebarWidth)
@@ -293,6 +287,7 @@ class MainWindow(QWidget):
         """Apply the initial width after layout, with window-owned timer lifetime."""
         width = SIDEBAR_OPEN_WIDTH if self.splitter.left_visible else 0
         self.splitter.setSizes([width, max(1, self.width() - width)])
+        self._syncCategoryPicker()
 
     def isCompactLayout(self):
         return self._compact_layout
@@ -312,6 +307,16 @@ class MainWindow(QWidget):
         for panel in self.right_panels.values():
             if hasattr(panel, "setCompactLayout"):
                 panel.setCompactLayout(compact)
+        self._syncCategoryPicker()
+
+    def _sidebarMoved(self, *_):
+        self.splitter.left_visible = self.splitter.sizes()[0] > 0
+        self._syncCategoryPicker()
+
+    def _syncCategoryPicker(self):
+        panel = self.currentKanbanPanel()
+        if panel is not None:
+            panel.setCategoryPickerVisible(not self.splitter.left_visible or self.splitter.sizes()[0] == 0)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -342,7 +347,12 @@ class MainWindow(QWidget):
         self.initLeft()
         self.initRight()
         self.initSplitter()
+        self.workspace_header = QVBoxLayout()
+        self.workspace_header.setSpacing(0)
+        self.outer_layout.addLayout(self.workspace_header)
         self.outer_layout.addLayout(self.main_layout, 1)
+        self.workspace_footer = QVBoxLayout()
+        self.outer_layout.addLayout(self.workspace_footer)
         self.setLayout(self.outer_layout)
         self.main_layout.addWidget(self.splitter)
 
@@ -403,17 +413,16 @@ class MainWindow(QWidget):
 
     def requestQuit(self):
         self._force_quit = True
-        self.close()
-        qapp = QApplication.instance()
-        if qapp is not None:
-            qapp.quit()
+        accepted = self.close()
+        self._force_quit = False
+        if accepted and QApplication.instance() is not None:
+            QApplication.instance().quit()
 
     def initCategoryBtnsUi(self):
         self.btns_category = CategoryButtons(folders=self.categories, parent=self, app=self.app)
         self.left_panel.addWidget(self.btns_category, 1)
         self.btns_category.clickedFolder.connect(lambda folder: self.handlerButtonClick(folder))
         self.btns_category.addCategoryRequested.connect(self.addCategory)
-        self.btns_category.deleteCategoryRequested.connect(self.deleteCategory)
         self.btns_category.clickDefault()
         self.applyMenuScale(self.app.getMenuScale())
         self.app.registerMenuScaleListener(self.applyMenuScale)
@@ -466,9 +475,25 @@ class MainWindow(QWidget):
         self.right_stack.addWidget(panel)
         return panel
 
+    def syncWorkspaceChrome(self):
+        """Move the active category's existing controls into the shared window."""
+        target = self.right_panel
+        if target is self._chrome_panel:
+            return
+        if self._chrome_panel is not None:
+            self._chrome_panel.unmountWorkspaceChrome()
+        self._chrome_panel = target
+        if target is not None:
+            target.mountWorkspaceChrome(self, self.workspace_header, self.workspace_footer)
+        self._syncCategoryPicker()
+
     def handlerButtonClick(self, directory):
-        self.right_panel = self.getOrCreatePanel(directory)
+        target = self.getOrCreatePanel(directory)
+        if self.right_panel is not None and self.right_panel is not target:
+            self.right_panel._pending_add_board_id = None
+        self.right_panel = target
         self.right_stack.setCurrentWidget(self.right_panel)
+        self.syncWorkspaceChrome()
         self._scheduleOwnedCallback(0, lambda panel=self.right_panel: self.maybeStartOnboardingTour(panel))
 
     def currentKanbanPanel(self):
@@ -489,6 +514,15 @@ class MainWindow(QWidget):
     def _panelWidget(self, name):
         panel = self.currentKanbanPanel()
         return getattr(panel, name, None) if panel is not None else None
+
+    def _menuTourTarget(self, name):
+        """Return the active category's menu heading in tour-overlay coordinates."""
+        bar = self._panelWidget("menu_bar")
+        menu = self._panelWidget(name)
+        if bar is None or menu is None or not bar.isVisible():
+            return None
+        rect = bar.actionGeometry(menu.menuAction())
+        return QRect(bar.mapTo(self, rect.topLeft()), rect.size())
 
     def _addCardTourTarget(self):
         panel = self.currentKanbanPanel()
@@ -522,7 +556,7 @@ class MainWindow(QWidget):
             },
             {
                 "title": "Add Cards",
-                "body": "Cards are added from a column's + Card button. Ctrl+Shift+N adds a card to the first board.",
+                "body": "Use Add Card in the first column or select Add card here from any column menu. Ctrl+Shift+N uses the focused column or board.",
                 "target": self._addCardTourTarget,
             },
             {
@@ -533,17 +567,17 @@ class MainWindow(QWidget):
             {
                 "title": "Settings",
                 "body": "Open Style, then Settings, to change appearance, workspace, backup, and advanced options.",
-                "target": lambda: self._panelWidget("btn_style_menu"),
+                "target": lambda: self._menuTourTarget("style_menu"),
             },
             {
                 "title": "Save And Backup Status",
-                "body": "These status labels show save, lock, and backup state for the current workspace.",
+                "body": "Check save, lock, and backup status for the current category here.",
                 "target": self._statusTourTarget,
             },
             {
                 "title": "Help",
                 "body": "Use Help > Start Tour whenever you want to replay this walkthrough.",
-                "target": lambda: self._panelWidget("btn_help_menu"),
+                "target": lambda: self._menuTourTarget("help_menu"),
             },
         ]
 
@@ -725,6 +759,7 @@ class MainWindow(QWidget):
             self.right_panels.pop(category, None)
             if self.right_panel == panel:
                 self.right_panel = None
+                self.syncWorkspaceChrome()
             self.right_stack.removeWidget(panel)
             panel.deleteLater()
         self.categories = [item for item in self.categories if item != category]
@@ -1036,6 +1071,16 @@ class MainWindow(QWidget):
         worker = self._backup_worker
         return worker is not None and worker.isRunning()
 
+    def openBackupFolder(self):
+        """Open the configured workspace backup directory in the file manager."""
+        directory = self.app.getBackupDirectory()
+        try:
+            os.makedirs(directory, exist_ok=True)
+            if not QDesktopServices.openUrl(QUrl.fromLocalFile(directory)):
+                raise OSError("The desktop did not open the folder.")
+        except OSError as exc:
+            errorBox("Backup folder unavailable", str(exc), parent=self)
+
     def runScheduledBackup(self):
         self.startBackgroundBackup(reason="scheduled")
 
@@ -1106,6 +1151,7 @@ class MainWindow(QWidget):
 
     def toggleSidebar(self):
         self.splitter.toggleLeftPanel()
+        self._syncCategoryPicker()
 
     def applyMenuScale(self, scale):
         metrics = getMenuMetrics(scale)
@@ -1113,6 +1159,21 @@ class MainWindow(QWidget):
         self.wgt_left.setMinimumWidth(width)
         self.wgt_left.setMaximumWidth(max(320, width))
         self.splitter.setOpenWidth(width)
+        splitter_style = ""
+        if isClassicGtk():
+            splitter_style = f"""
+QSplitter::handle:horizontal {{
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
+        stop:0 {UI_COLORS['sidebar_bg']}, stop:0.28 {QColor(UI_COLORS['app_bg']).darker(111).name()}, stop:1 {UI_COLORS['app_bg']});
+}}
+QSplitter::handle:horizontal:hover {{ background: {UI_COLORS['border_strong']}; }}
+"""
+        else:
+            splitter_style = f"""
+QSplitter::handle:horizontal {{ background: {UI_COLORS['app_bg']}; }}
+QSplitter::handle:horizontal:hover {{ background: {UI_COLORS['accent_soft']}; }}
+"""
+        self.splitter.setStyleSheet(splitter_style)
         self.wgt_left.setStyleSheet(getSidebarContainerStyle())
         self.right_stack.setStyleSheet(getPanelContainerStyle())
         self.applyWindowChrome()
@@ -1122,6 +1183,7 @@ class MainWindow(QWidget):
 
     def applyStylePreset(self, _style_preset):
         self.applyMenuScale(self.app.getMenuScale())
+        self.syncWorkspaceChrome()
 
     def applyUiFontScale(self, _scale):
         self.applyMenuScale(self.app.getMenuScale())
@@ -1143,6 +1205,34 @@ class MainWindow(QWidget):
         self.syncTrayActions()
         QTimer.singleShot(0, self.maybeStartOnboardingTour)
 
+    def _canQuitWithPendingSaves(self):
+        """Let the user retry a failed save while the workspace is still writable."""
+        pending = [
+            panel for panel in self.right_panels.values()
+            if isinstance(panel, KanbanApp)
+            and (panel.bui_man.hasDirtyBoards() or panel.save_coordinator.is_busy())
+        ]
+        while pending:
+            pending = [panel for panel in pending if not panel.flushPendingSaves()]
+            if not pending:
+                break
+            dialog = QMessageBox(self)
+            dialog.setWindowTitle("Changes could not be saved")
+            dialog.setText("Some boards still have unsaved changes.")
+            dialog.setInformativeText(", ".join(panel.category_name for panel in pending))
+            retry = dialog.addButton("Retry save", QMessageBox.AcceptRole)
+            quit_anyway = dialog.addButton("Quit without saving", QMessageBox.DestructiveRole)
+            keep = dialog.addButton("Keep working", QMessageBox.RejectRole)
+            dialog.setDefaultButton(keep)
+            dialog.setEscapeButton(keep)
+            applyMessageBoxTheme(dialog, scale=self.app.getMenuScale())
+            dialog.exec_()
+            if dialog.clickedButton() is quit_anyway:
+                return True
+            if dialog.clickedButton() is not retry:
+                return False
+        return True
+
     def closeEvent(self, a0):
         if (
             not self._force_quit
@@ -1154,7 +1244,11 @@ class MainWindow(QWidget):
             return
         if self._shutdown_started:
             return super().closeEvent(a0)
+        if not self._canQuitWithPendingSaves():
+            a0.ignore()
+            return
         self._shutdown_started = True
+        self._due_date_timer.stop()
         self.log.info("ClosingApp: -- init saving all boards.")
         if self.backup_timer is not None and self.backup_timer.isActive():
             self.backup_timer.stop()

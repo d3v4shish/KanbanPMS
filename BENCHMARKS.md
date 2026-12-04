@@ -22,3 +22,19 @@ Raw runs: [baseline](docs/ui-review/baseline-benchmark.json),
 [redesign](docs/ui-review/revamp-benchmark.json). Results cover synthetic startup
 and hydration, including scheduling delays, not scrolling/frame-time performance.
 The small sample and shared machine do not establish statistical equivalence.
+
+## Detail + Compact Stack — 2026-11-29
+
+Compared `adc1554` and the integrated stack with the same offscreen interpreter,
+`large_board` fixture, and command above. Each source used one warm-up and
+three serial measured runs. The integrated run used Classic GTK on a fresh
+profile. These samples cover startup with existing board hydration scheduling.
+
+| Metric (ms) | Baseline median (range) | Stack median (range) |
+| --- | --- | --- |
+| window_shown_ms | 55 (54–57) | 51 (51–52) |
+| workspace_load_ms | 116 (111–117) | 118 (105–121) |
+| board_ready_ms | 3803 (3763–3863) | 3860 (3837–3962) |
+
+Raw runs: [baseline](docs/ui-review/detail-compact/baseline-benchmark.json),
+[stack](docs/ui-review/detail-compact/stack-benchmark.json).

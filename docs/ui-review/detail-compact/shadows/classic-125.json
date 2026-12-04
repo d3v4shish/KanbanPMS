@@ -1,0 +1,211 @@
+{
+  "theme": "classic gtk",
+  "style_preset": "classic gtk",
+  "scale_source": "live desktop with QT_SCALE_FACTOR override",
+  "qt_scale_factor_override": "1.625",
+  "open_compact_card": true,
+  "large_text": false,
+  "requested_screen": "HDMI-A-1",
+  "screen_name": "HDMI-A-1",
+  "window_frame_geometry": [
+    1344,
+    2161,
+    1536,
+    864
+  ],
+  "screen_geometry": [
+    1344,
+    2161,
+    1536,
+    864
+  ],
+  "available_geometry": [
+    1344,
+    2161,
+    1536,
+    864
+  ],
+  "window_logical_size": [
+    1536,
+    842
+  ],
+  "device_pixel_ratio": 1.625,
+  "capture_pixel_size": [
+    2496,
+    1368
+  ],
+  "expected_visible_columns": 4,
+  "boards": [
+    {
+      "name": "Release",
+      "expanded": true,
+      "hydrated": true,
+      "density": "detailed",
+      "viewport_width": 1349,
+      "visible_column_indices": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "visible_column_count": 4,
+      "fully_visible_column_count": 4,
+      "horizontal_scroll_max": 335,
+      "columns": [
+        {
+          "index": 0,
+          "name": "Backlog",
+          "width": 332,
+          "visible": true
+        },
+        {
+          "index": 1,
+          "name": "To Do",
+          "width": 332,
+          "visible": true
+        },
+        {
+          "index": 2,
+          "name": "In Progress",
+          "width": 332,
+          "visible": true
+        },
+        {
+          "index": 3,
+          "name": "Review",
+          "width": 332,
+          "visible": true
+        },
+        {
+          "index": 4,
+          "name": "Done",
+          "width": 332,
+          "visible": false
+        }
+      ],
+      "summary": {
+        "total": "Total 10",
+        "in-progress": "In Progress 2",
+        "done": "Done 2",
+        "blocked": "Blocked 0"
+      },
+      "header_in_first_view": true,
+      "sample_plain_card_height": 58,
+      "header_client_y": 88,
+      "expected_visible_columns": 4,
+      "column_fit_matches_target": true
+    },
+    {
+      "name": "Maintenance",
+      "expanded": true,
+      "hydrated": true,
+      "density": "compact",
+      "viewport_width": 1349,
+      "visible_column_indices": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "visible_column_count": 4,
+      "fully_visible_column_count": 4,
+      "horizontal_scroll_max": 335,
+      "columns": [
+        {
+          "index": 0,
+          "name": "Backlog",
+          "width": 332,
+          "visible": true
+        },
+        {
+          "index": 1,
+          "name": "To Do",
+          "width": 332,
+          "visible": true
+        },
+        {
+          "index": 2,
+          "name": "In Progress",
+          "width": 332,
+          "visible": true
+        },
+        {
+          "index": 3,
+          "name": "Review",
+          "width": 332,
+          "visible": true
+        },
+        {
+          "index": 4,
+          "name": "Done",
+          "width": 332,
+          "visible": false
+        }
+      ],
+      "summary": {
+        "total": "Total 9",
+        "in-progress": "In Progress 2",
+        "done": "Done 2",
+        "blocked": "Blocked 0"
+      },
+      "header_in_first_view": true,
+      "header_client_y": 371,
+      "expected_visible_columns": 4,
+      "column_fit_matches_target": true
+    },
+    {
+      "name": "Ideas",
+      "expanded": false,
+      "hydrated": true,
+      "density": "detailed",
+      "viewport_width": 100,
+      "visible_column_indices": [],
+      "visible_column_count": 0,
+      "fully_visible_column_count": 0,
+      "horizontal_scroll_max": 1324,
+      "columns": [
+        {
+          "index": 0,
+          "name": "Backlog",
+          "width": 280,
+          "visible": false
+        },
+        {
+          "index": 1,
+          "name": "To Do",
+          "width": 280,
+          "visible": false
+        },
+        {
+          "index": 2,
+          "name": "In Progress",
+          "width": 280,
+          "visible": false
+        },
+        {
+          "index": 3,
+          "name": "Review",
+          "width": 280,
+          "visible": false
+        },
+        {
+          "index": 4,
+          "name": "Done",
+          "width": 280,
+          "visible": false
+        }
+      ],
+      "summary": {
+        "total": "Total 4",
+        "in-progress": "In Progress 1",
+        "done": "Done 1",
+        "blocked": "Blocked 0"
+      },
+      "header_in_first_view": true,
+      "header_client_y": 561,
+      "expected_visible_columns": 4,
+      "column_fit_matches_target": true
+    }
+  ],
+  "note": "Live client capture. Actual screen placement is controlled by the compositor."
+}

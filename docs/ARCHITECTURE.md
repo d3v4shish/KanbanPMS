@@ -76,3 +76,84 @@ Column fitting decides how many minimum-280px columns fit before subtracting
 spacing; cards fill the resulting inner column width. Secondary column actions
 live in an overflow menu backed by the existing signals and read-only state.
 Storage, locking, background loading, saving, and backup boundaries are unchanged.
+
+## Per-board density
+
+The board header changes presentation through its board and column widgets.
+Compact and Detailed use the same task data and editor. The board coordinates
+one inline disclosure at a time, while the application configuration stores
+density by workspace and board ID. Board/task JSON and transfers keep their
+existing schema. Search and filters continue to use the complete task data.
+Stored boards still load collapsed and hydrate through the existing scheduler.
+
+### Desktop workspace presentation
+
+The Classic GTK command bar and narrow filter menu share the category panel's
+search and filter values. The board supplies its existing match result to the
+panel, which chooses board visibility and empty-state feedback without changing
+the user's collapse preference. The category footer presents the existing
+save coordinator, lock and backup state and card undo actions. The inline
+editor uses the existing autosave path. Owned Qt timers and child event filters
+are detached before teardown. Dialog content belongs to an explicit scrolling
+widget, with the action footer outside it.
+
+### Shared GTK workspace chrome
+
+The active category's menu, command bar, and footer are mounted in
+window-wide slots above and below the split workspace. The category panel
+retains its existing widget state, actions, filters, and status callbacks.
+Changing category returns the widgets to their original panel before mounting
+the new ones. Both layout presets share this structure. The configuration
+normalizes legacy layout IDs to Classic GTK through the existing settings
+load and save path. Keyboard event membership and Vim hint
+geometry include the mounted controls and exclude the inactive category.
+
+Card title decoration is applied when building the Qt display document from
+cached Markdown HTML. The editor stack owns a formatted Qt document and a
+plain Markdown source editor, both created on demand. A formatted document
+opens when its Markdown round-trip preserves the rendered card. Changes in
+either editor update the existing Markdown field through the card's save
+signal. Switching views without editing preserves the original Markdown.
+
+### Stack navigation and deadlines
+
+The workspace builds the board picker from visible board IDs in display order.
+Selection focuses the real board header and changes the vertical scroll position.
+The toolbar uses the top visible board to keep its name in view. The compact
+category menu invokes the existing category selection path.
+
+`ui.due_dates` supplies one deadline classifier to live cards, loading previews,
+and payload search. Completion comes from the board’s resolved column type.
+The board caches parsed dates with search text and classifies them against the
+local date at match time. A window-owned timer refreshes deadline presentation
+and active filters when the local calendar day changes. Card and board data
+continue to use the existing JSON fields.
+
+## Board copies and card moves
+
+```mermaid
+flowchart LR
+    A[Import or create from template] --> B[Allocate a board ID]
+    B --> C[Insert into the category]
+    C --> D[Save coordinator]
+    D --> E[Separate board JSON]
+    F[Drop or Move to column] --> G[Move within the board]
+    G --> D
+    G --> H[Session Undo stores source column and position]
+```
+
+The category applies the new ID to the board payload before constructing its
+widget. The same ID identifies the board file and its save queue entries.
+Shutdown tries to flush pending writes before releasing category locks. A
+failed flush leaves the workspace available for retry unless the user chooses
+to exit. The footer runs manual backups through the same flush and background
+archive worker used for scheduled backups.
+
+### Markdown checklist updates
+
+The viewer maps rendered checklist items to original Markdown marker offsets.
+A heading owns the tasks until the next heading at its level or above. Its
+mixed or checked state is derived from the tasks, with no new data field.
+Viewer changes update the existing card text and schedule autosave. Workspace
+Undo restores the previous text only while the card still matches the change.
+Rich editor toggles modify native Qt checklist markers in one undoable edit.

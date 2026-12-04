@@ -1,10 +1,15 @@
 import os
+import re
 import threading
 import uuid
 import zipfile
 from datetime import datetime, timezone
 
 from .common import createDirectoryIfNotExists
+
+
+# Match the timestamp and nonce written by createBackup.
+_BACKUP_NAME = re.compile(r"kanbanpms-backup-[0-9]{8}T[0-9]{12}Z-[0-9a-f]{8}\.zip")
 
 
 class BackupService:
@@ -67,12 +72,15 @@ class BackupService:
         if not os.path.isdir(self.backup_dir):
             return []
         backups = []
-        for entry in os.listdir(self.backup_dir):
-            path = os.path.join(self.backup_dir, entry)
-            if os.path.isfile(path) and entry.lower().endswith(".zip"):
-                backups.append(path)
-        backups.sort(key=os.path.getmtime, reverse=True)
-        return backups
+        with os.scandir(self.backup_dir) as entries:
+            for entry in entries:
+                if not _BACKUP_NAME.fullmatch(entry.name) or not entry.is_file(follow_symlinks=False):
+                    continue
+                try:
+                    backups.append((entry.stat(follow_symlinks=False).st_mtime_ns, entry.path))
+                except FileNotFoundError:
+                    continue
+        return [path for _, path in sorted(backups, reverse=True)]
 
     def latestBackupPath(self):
         backups = self._iterBackupFiles()

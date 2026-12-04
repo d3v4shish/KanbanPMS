@@ -1,5 +1,6 @@
 from .common import *
 from .globals import *
+from .appearance import DEFAULT_STYLE_PRESET, DEFAULT_THEME, normalizeStylePreset, normalizeTheme
 from .platform_paths import (
     platform_app_backup_directory,
     platform_app_data_directory,
@@ -40,6 +41,30 @@ def _normalizeCategoryBoardSorts(sort_map):
         if not name:
             continue
         normalized[name] = _normalizeCategoryBoardSort(value)
+    return normalized
+
+
+def _boardDensityKey(board_id, workspace=""):
+    board_key = str(board_id or "").strip()
+    if not board_key:
+        return ""
+    workspace_key = str(workspace or "").strip()
+    if workspace_key:
+        workspace_key = os.path.normcase(os.path.abspath(workspace_key))
+    return f"{workspace_key}\x1f{board_key}"
+
+
+def _normalizeBoardDensities(density_map):
+    """Return per-board density preferences with stable string board IDs."""
+    if not isinstance(density_map, dict):
+        return {}
+    normalized = {}
+    for board_id, density in density_map.items():
+        key = str(board_id or "").strip()
+        if not key:
+            continue
+        value = str(density or "detailed").strip().lower()
+        normalized[key] = value if value in {"detailed", "compact"} else "detailed"
     return normalized
 
 
@@ -143,6 +168,7 @@ class DefaultConfig:
     BackupDirectory           = "BackupDirectory"
     GlobalColumnTypeCatalog   = "GlobalColumnTypeCatalog"
     CategoryBoardSorts        = "CategoryBoardSorts"
+    BoardDensities            = "BoardDensities"
     CloseToTray               = "CloseToTray"
     StartOnStartup            = "StartOnStartup"
     OnboardingTourCompleted   = "OnboardingTourCompleted"
@@ -151,8 +177,8 @@ class DefaultConfig:
     DefaultUiFontScale        = 1.0
     DefaultUiTextColor        = ""
     DefaultBoardHeadingFontFamily = ""
-    DefaultTheme              = "matte"
-    DefaultStylePreset        = "default"
+    DefaultTheme              = DEFAULT_THEME
+    DefaultStylePreset        = DEFAULT_STYLE_PRESET
     DefaultCloseToTray        = False
     DefaultStartOnStartup     = False
     DefaultOnboardingTourCompleted = False
@@ -196,6 +222,7 @@ class DefaultConfig:
             DefaultConfig.BackupDirectory     : self.config_path.backupDirectoryPath(),
             DefaultConfig.GlobalColumnTypeCatalog: defaultColumnTypeCatalog(),
             DefaultConfig.CategoryBoardSorts  : {},
+            DefaultConfig.BoardDensities      : {},
             DefaultConfig.CloseToTray         : DefaultConfig.DefaultCloseToTray,
             DefaultConfig.StartOnStartup      : DefaultConfig.DefaultStartOnStartup,
             DefaultConfig.OnboardingTourCompleted: DefaultConfig.DefaultOnboardingTourCompleted,
@@ -309,12 +336,8 @@ class Config:
         normalized[DefaultConfig.BoardHeadingFontFamily] = _normalizeBoardHeadingFontFamily(
             snapshot.get(DefaultConfig.BoardHeadingFontFamily, normalized[DefaultConfig.BoardHeadingFontFamily])
         )
-        normalized[DefaultConfig.Theme] = str(
-            snapshot.get(DefaultConfig.Theme, normalized[DefaultConfig.Theme]) or normalized[DefaultConfig.Theme]
-        ).strip().lower()
-        normalized[DefaultConfig.StylePreset] = str(
-            snapshot.get(DefaultConfig.StylePreset, normalized[DefaultConfig.StylePreset]) or normalized[DefaultConfig.StylePreset]
-        ).strip().lower()
+        normalized[DefaultConfig.Theme] = normalizeTheme(snapshot.get(DefaultConfig.Theme))
+        normalized[DefaultConfig.StylePreset] = normalizeStylePreset(snapshot.get(DefaultConfig.StylePreset))
         normalized[DefaultConfig.CloseToTray] = _normalizeBool(
             snapshot.get(DefaultConfig.CloseToTray, normalized[DefaultConfig.CloseToTray])
         )
@@ -336,6 +359,9 @@ class Config:
         )
         normalized[DefaultConfig.CategoryBoardSorts] = _normalizeCategoryBoardSorts(
             snapshot.get(DefaultConfig.CategoryBoardSorts, normalized[DefaultConfig.CategoryBoardSorts])
+        )
+        normalized[DefaultConfig.BoardDensities] = _normalizeBoardDensities(
+            snapshot.get(DefaultConfig.BoardDensities, normalized[DefaultConfig.BoardDensities])
         )
         allowed = {category.lower() for category in normalized[DefaultConfig.Categories]}
         normalized[DefaultConfig.CategoryBoardSorts] = {
@@ -577,19 +603,17 @@ class Config:
         self._writeConfig()
 
     def getTheme(self):
-        return str(self.__get(DefaultConfig.Theme, default_value=DefaultConfig.DefaultTheme)).strip().lower()
+        return normalizeTheme(self.__get(DefaultConfig.Theme))
 
     def setTheme(self, theme):
-        self.config[DefaultConfig.Theme] = str(theme).strip().lower()
+        self.config[DefaultConfig.Theme] = normalizeTheme(theme)
         self._writeConfig()
 
     def getStylePreset(self):
-        return str(
-            self.__get(DefaultConfig.StylePreset, default_value=DefaultConfig.DefaultStylePreset)
-        ).strip().lower()
+        return normalizeStylePreset(self.__get(DefaultConfig.StylePreset))
 
     def setStylePreset(self, style_preset):
-        self.config[DefaultConfig.StylePreset] = str(style_preset).strip().lower()
+        self.config[DefaultConfig.StylePreset] = normalizeStylePreset(style_preset)
         self._writeConfig()
 
     def getCloseToTray(self):
@@ -641,4 +665,24 @@ class Config:
         sorts = self.getCategoryBoardSorts()
         sorts[category_name] = _normalizeCategoryBoardSort(sort_data)
         self.config[DefaultConfig.CategoryBoardSorts] = sorts
+        self._writeConfig()
+
+    def getBoardDensity(self, board_id, workspace=""):
+        """Return the saved density for a stable board ID, defaulting to Detailed."""
+        key = _boardDensityKey(board_id, workspace)
+        density_map = self.__get(DefaultConfig.BoardDensities, default_value={})
+        density = density_map.get(key, "detailed") if isinstance(density_map, dict) else "detailed"
+        return density if density in {"detailed", "compact"} else "detailed"
+
+    def setBoardDensity(self, board_id, density, workspace=""):
+        """Persist a board's presentation density without changing board data."""
+        key = _boardDensityKey(board_id, workspace)
+        if not key:
+            return
+        normalized = self.__get(DefaultConfig.BoardDensities, default_value={})
+        if not isinstance(normalized, dict):
+            normalized = {}
+        value = str(density or "detailed").strip().lower()
+        normalized[key] = value if value in {"detailed", "compact"} else "detailed"
+        self.config[DefaultConfig.BoardDensities] = normalized
         self._writeConfig()

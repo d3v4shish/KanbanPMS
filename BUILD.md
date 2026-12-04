@@ -10,6 +10,8 @@ into isolated local storage, without activation or another project's environment
 .venv/bin/python main.py
 QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest -q
 .venv/bin/python scripts/preview_ui.py
+.venv/bin/python scripts/preview_ui.py --screen HDMI-A-1
+.venv/bin/python scripts/preview_ui.py --style-preset bento --theme terracotta --open-compact-card
 .venv/bin/python scripts/preview_ui.py --capture --scale 1.0
 .venv/bin/python scripts/preview_ui.py --capture --scale 1.25
 .venv/bin/python scripts/preview_ui.py --capture --client-width 1280 --client-height 720
@@ -19,6 +21,8 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest -q
 Preview prints its disposable `/tmp/kanbanpms-layout-*` directory containing
 synthetic JSON, settings, logs, and (with --capture) window.png and geometry.json.
 It does not load personal boards. Close the window to stop an interactive preview.
-Offscreen captures verify client rendering, not real desktop scaling or decorations.
+Replace `HDMI-A-1` with your connected output name. The compositor controls live
+window placement. Offscreen captures cover the window client area. The
+[layout review](docs/ui-review/detail-compact/REPORT.md) records live desktop checks.
 Packages go under dist/linux; environments, caches and builds are disposable.
 Application storage and backups remain configured through Settings.

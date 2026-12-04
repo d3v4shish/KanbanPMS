@@ -1,7 +1,8 @@
+import copy
 import json
 import os
 
-from PyQt5.QtCore import Qt, QTimer
+from PyQt5.QtCore import Qt, QSignalBlocker, QTimer
 from PyQt5.QtGui import QColor, QFont
 from PyQt5.QtWidgets import (
     QAbstractItemView,
@@ -11,7 +12,6 @@ from PyQt5.QtWidgets import (
     QColorDialog,
     QComboBox,
     QDialog,
-    QApplication,
     QDialogButtonBox,
     QDoubleSpinBox,
     QFileDialog,
@@ -22,7 +22,12 @@ from PyQt5.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
     QLabel,
+    QLineEdit,
+    QListWidget,
+    QListWidgetItem,
     QPushButton,
+    QShortcut,
+    QMessageBox,
     QTableWidget,
     QTableWidgetItem,
     QTabWidget,
@@ -35,13 +40,15 @@ from PyQt5.QtWidgets import (
 from .const import (
     CARD_FONT_SCALE_STEP,
     DEFAULT_BOARD_HEADING_FONT_FAMILY,
-    DEFAULT_STYLE_PRESET,
+    getResolvedBoardHeadingFontFamily,
+    STYLE_PRESET_LABELS,
     DEFAULT_UI_TEXT_COLOR,
     MAX_CARD_FONT_SCALE,
     MAX_MENU_SCALE,
     MAX_UI_FONT_SCALE,
     MIN_CARD_FONT_SCALE,
     MIN_MENU_SCALE,
+    MENU_SCALE_STEP,
     MIN_UI_FONT_SCALE,
     UI_COLORS,
     UI_FONT_SCALE_STEP,
@@ -58,7 +65,7 @@ from .const import (
     getTopToolbarButtonStyle,
     getUiRadii,
 )
-from .utils import errorBox
+from .utils import applyMessageBoxTheme, errorBox
 from common import APP_NAME
 from common.common import (
     defaultColumnTypeCatalog,
@@ -68,6 +75,8 @@ from common.common import (
     normalizeColumnTypeCatalogOverrides,
     slugifyColumnTypeLabel,
 )
+
+_CONFIG_MISSING = object()
 
 
 class AccentColorCombo(QComboBox):
@@ -91,6 +100,25 @@ class AccentColorCombo(QComboBox):
 
 class ScreenSafeDialog(QDialog):
     """Constrain dialog geometry to the current desktop in logical pixels."""
+    def buildScrollableContent(self):
+        """Return the body layout and a separate footer layout."""
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(12, 12, 12, 12)
+        outer.setSpacing(10)
+        body = QWidget()
+        body.setObjectName("dialog-content")
+        body.setAttribute(Qt.WA_StyledBackground, True)
+        content = QVBoxLayout(body)
+        content.setContentsMargins(0, 0, 0, 0)
+        content.setSpacing(10)
+        scroll = QScrollArea(self)
+        scroll.setFrameShape(QScrollArea.NoFrame)
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(body)
+        outer.addWidget(scroll, 1)
+        self._screen_safe_wrapped = True
+        return content, outer
+
     def showEvent(self, event):
         screen = self.screen() or QApplication.primaryScreen()
         if screen is not None:
@@ -102,7 +130,13 @@ class ScreenSafeDialog(QDialog):
                 host = QWidget(self)
                 content = QVBoxLayout(host)
                 while outer.count() > 1:
-                    content.addItem(outer.takeAt(0))
+                    item = outer.takeAt(0)
+                    if item.widget() is not None:
+                        content.addWidget(item.widget(), alignment=item.alignment())
+                    elif item.layout() is not None:
+                        content.addLayout(item.layout())
+                    else:
+                        content.addItem(item)
                 scroll = QScrollArea(self)
                 scroll.setWidgetResizable(True)
                 scroll.setFrameShape(QScrollArea.NoFrame)
@@ -112,6 +146,81 @@ class ScreenSafeDialog(QDialog):
         super().showEvent(event)
 
 
+class BoardPicker(ScreenSafeDialog):
+    """Search the active stack by name and return a stable board ID."""
+
+    def __init__(self, entries, scale, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Jump to board")
+        self.resize(430, 380)
+        self.setStyleSheet(getSettingsDialogStyle(scale))
+        self.entries = entries
+        self.board_id = None
+        body, outer = self.buildScrollableContent()
+        self.search = QLineEdit(self)
+        self.search.setPlaceholderText("Find a board")
+        self.search.setAccessibleName("Find a board")
+        self.search.setStyleSheet(getTaskEditorInputStyle(scale))
+        self.results = QListWidget(self)
+        self.results.setAccessibleName("Matching boards")
+        self.results.setStyleSheet(
+            f"QListWidget {{ background: {UI_COLORS['surface_bg']}; color: {UI_COLORS['text_primary']};"
+            f"border: 1px solid {UI_COLORS['border']};"
+            f"selection-background-color: {UI_COLORS['accent_soft']};"
+            f"selection-color: {UI_COLORS['text_primary']}; }}"
+            f"QListWidget::item {{ height: {round(28 * scale)}px; }}"
+        )
+        self.empty = QLabel("No matching boards")
+        body.addWidget(self.search)
+        body.addWidget(self.results, 1)
+        body.addWidget(self.empty)
+        buttons = QDialogButtonBox(QDialogButtonBox.Open | QDialogButtonBox.Cancel, self)
+        outer.addWidget(buttons)
+        self.open_button = buttons.button(QDialogButtonBox.Open)
+        self.open_button.setStyleSheet(getTopToolbarButtonStyle(scale))
+        buttons.button(QDialogButtonBox.Cancel).setStyleSheet(getTopToolbarButtonStyle(scale))
+        self.search.textChanged.connect(self._filterEntries)
+        self.search.returnPressed.connect(self._chooseCurrent)
+        self.results.itemActivated.connect(self._chooseCurrent)
+        self.results.currentItemChanged.connect(
+            lambda current, _previous: self.open_button.setEnabled(current is not None)
+        )
+        buttons.accepted.connect(self._chooseCurrent)
+        buttons.rejected.connect(self.reject)
+        for key, step in (("Down", 1), ("Up", -1)):
+            shortcut = QShortcut(key, self.search)
+            shortcut.setContext(Qt.WidgetShortcut)
+            shortcut.activated.connect(lambda offset=step: self._moveSelection(offset))
+        self._filterEntries("")
+        self.search.setFocus()
+
+    def _filterEntries(self, text):
+        query = text.strip().casefold()
+        self.results.clear()
+        for board_id, title in self.entries:
+            if query not in title.casefold():
+                continue
+            item = QListWidgetItem(title)
+            item.setToolTip(title)
+            item.setData(Qt.UserRole, board_id)
+            self.results.addItem(item)
+        self.results.setCurrentRow(0)
+        has_results = self.results.count() > 0
+        self.open_button.setEnabled(has_results)
+        self.empty.setVisible(not has_results)
+
+    def _moveSelection(self, step):
+        if self.results.count():
+            row = max(0, min(self.results.currentRow() + step, self.results.count() - 1))
+            self.results.setCurrentRow(row)
+
+    def _chooseCurrent(self):
+        item = self.results.currentItem()
+        if item is not None:
+            self.board_id = item.data(Qt.UserRole)
+            self.accept()
+
+
 class SettingsDialog(ScreenSafeDialog):
     def __init__(self, app, parent=None):
         super().__init__(parent)
@@ -119,27 +228,31 @@ class SettingsDialog(ScreenSafeDialog):
         self.setWindowTitle("Settings")
         self.resize(860, 620)
         self._building = False
+        self._advanced_base_snapshot = None
         self._appearance_status_message = ""
         self._appearance_status_tone = "info"
-        self._appearance_status_token = 0
+        self._appearance_status_timer = QTimer(self)
+        self._appearance_status_timer.setSingleShot(True)
+        self._appearance_status_timer.timeout.connect(self._clearAppearanceStatus)
         self._initUi()
         self.refreshFromApp(reload_advanced=True)
 
     def _initUi(self):
-        layout = QVBoxLayout()
-        layout.setContentsMargins(12, 12, 12, 12)
-        layout.setSpacing(10)
-        self.setLayout(layout)
+        layout, footer = self.buildScrollableContent()
 
         self.tabs = QTabWidget(self)
         layout.addWidget(self.tabs, 1)
 
         self.appearance_tab = QWidget(self)
+        self.appearance_tab.setAttribute(Qt.WA_StyledBackground, True)
         self.workspace_tab = QWidget(self)
+        self.workspace_tab.setAttribute(Qt.WA_StyledBackground, True)
         self.advanced_tab = QWidget(self)
+        self.advanced_tab.setAttribute(Qt.WA_StyledBackground, True)
         self.tabs.addTab(self.appearance_tab, "Appearance")
         self.tabs.addTab(self.workspace_tab, "Workspace")
         self.tabs.addTab(self.advanced_tab, "Advanced")
+        self.tabs.currentChanged.connect(self._settingsTabChanged)
 
         self._buildAppearanceTab()
         self._buildWorkspaceTab()
@@ -148,7 +261,28 @@ class SettingsDialog(ScreenSafeDialog):
         buttons = QDialogButtonBox(QDialogButtonBox.Close, Qt.Horizontal, self)
         buttons.rejected.connect(self.reject)
         buttons.accepted.connect(self.accept)
-        layout.addWidget(buttons)
+        footer.addWidget(buttons)
+
+    def reject(self):
+        """Confirm what to do with a changed Advanced settings draft."""
+        if self._advancedDraftIsDirty():
+            dialog = QMessageBox(self)
+            dialog.setWindowTitle("Unsaved settings draft")
+            dialog.setText("Apply your Advanced settings changes before closing?")
+            apply = dialog.addButton("Apply", QMessageBox.AcceptRole)
+            discard = dialog.addButton("Discard", QMessageBox.DestructiveRole)
+            keep = dialog.addButton("Keep editing", QMessageBox.RejectRole)
+            dialog.setDefaultButton(keep)
+            dialog.setEscapeButton(keep)
+            applyMessageBoxTheme(dialog, scale=self.app.getMenuScale())
+            dialog.exec_()
+            if dialog.clickedButton() is apply:
+                self.applyRawConfig()
+                if self._advancedDraftIsDirty():
+                    return
+            elif dialog.clickedButton() is not discard:
+                return
+        super().reject()
 
     def _buildAppearanceTab(self):
         layout = QVBoxLayout()
@@ -170,23 +304,28 @@ class SettingsDialog(ScreenSafeDialog):
 
         self.cmb_style_preset = QComboBox(form_group)
         for preset_name in getStylePresetOptions():
-            label = "Default" if preset_name == DEFAULT_STYLE_PRESET else preset_name.title()
+            label = STYLE_PRESET_LABELS[preset_name]
             self.cmb_style_preset.addItem(label, preset_name)
 
         self.spin_menu_scale = QDoubleSpinBox(form_group)
-        self.spin_menu_scale.setRange(MIN_MENU_SCALE, MAX_MENU_SCALE)
-        self.spin_menu_scale.setSingleStep(0.1)
-        self.spin_menu_scale.setDecimals(2)
+        self.spin_menu_scale.setRange(MIN_MENU_SCALE * 100, MAX_MENU_SCALE * 100)
+        self.spin_menu_scale.setSingleStep(MENU_SCALE_STEP * 100)
+        self.spin_menu_scale.setDecimals(0)
+        self.spin_menu_scale.setSuffix("%")
 
         self.spin_card_scale = QDoubleSpinBox(form_group)
-        self.spin_card_scale.setRange(MIN_CARD_FONT_SCALE, MAX_CARD_FONT_SCALE)
-        self.spin_card_scale.setSingleStep(CARD_FONT_SCALE_STEP)
-        self.spin_card_scale.setDecimals(2)
+        self.spin_card_scale.setRange(MIN_CARD_FONT_SCALE * 100, MAX_CARD_FONT_SCALE * 100)
+        self.spin_card_scale.setSingleStep(CARD_FONT_SCALE_STEP * 100)
+        self.spin_card_scale.setDecimals(0)
+        self.spin_card_scale.setSuffix("%")
 
         self.spin_ui_font_scale = QDoubleSpinBox(form_group)
-        self.spin_ui_font_scale.setRange(MIN_UI_FONT_SCALE, MAX_UI_FONT_SCALE)
-        self.spin_ui_font_scale.setSingleStep(UI_FONT_SCALE_STEP)
-        self.spin_ui_font_scale.setDecimals(2)
+        self.spin_ui_font_scale.setRange(MIN_UI_FONT_SCALE * 100, MAX_UI_FONT_SCALE * 100)
+        self.spin_ui_font_scale.setSingleStep(UI_FONT_SCALE_STEP * 100)
+        self.spin_ui_font_scale.setDecimals(0)
+        self.spin_ui_font_scale.setSuffix("%")
+        for control in (self.spin_menu_scale, self.spin_card_scale, self.spin_ui_font_scale):
+            control.setKeyboardTracking(False)
 
         self.font_heading = QFontComboBox(form_group)
         self.btn_heading_reset = QPushButton("Use Default", form_group)
@@ -364,6 +503,8 @@ class SettingsDialog(ScreenSafeDialog):
         self.btn_validate_config.clicked.connect(self.validateRawConfig)
         self.btn_apply_config.clicked.connect(self.applyRawConfig)
         self.btn_reset_to_disk.clicked.connect(self.resetToDisk)
+        self.editor_raw_config.textChanged.connect(self._updateAdvancedApplyEnabled)
+        self.btn_apply_config.setEnabled(False)
 
     def applyStyles(self):
         scale = self.app.getMenuScale()
@@ -391,8 +532,6 @@ class SettingsDialog(ScreenSafeDialog):
         self.spin_menu_scale.setStyleSheet(input_style)
         self.spin_card_scale.setStyleSheet(input_style)
         self.spin_ui_font_scale.setStyleSheet(input_style)
-        self.chk_close_to_tray.setStyleSheet(input_style)
-        self.chk_start_on_startup.setStyleSheet(input_style)
         self.editor_raw_config.setStyleSheet(input_style)
         self._refreshTextColorButton()
         self.lbl_heading_status.setStyleSheet(f"color: {UI_COLORS['text_secondary']};")
@@ -406,21 +545,20 @@ class SettingsDialog(ScreenSafeDialog):
         try:
             self._setComboData(self.cmb_theme, self.app.getTheme())
             self._setComboData(self.cmb_style_preset, self.app.getStylePreset())
-            self.spin_menu_scale.setValue(clampMenuScale(self.app.getMenuScale()))
-            self.spin_card_scale.setValue(clampCardFontScale(self.app.getCardFontScale()))
-            self.spin_ui_font_scale.setValue(clampUiFontScale(self.app.getUiFontScale()))
+            self.spin_menu_scale.setValue(clampMenuScale(self.app.getMenuScale()) * 100)
+            self.spin_card_scale.setValue(clampCardFontScale(self.app.getCardFontScale()) * 100)
+            self.spin_ui_font_scale.setValue(clampUiFontScale(self.app.getUiFontScale()) * 100)
             heading_font = self.app.getBoardHeadingFontFamily()
-            if heading_font:
-                self.font_heading.setCurrentFont(QFont(heading_font))
-            else:
-                self.font_heading.setCurrentFont(QFont("Bahnschrift SemiCondensed"))
+            self.font_heading.setCurrentFont(QFont(getResolvedBoardHeadingFontFamily(heading_font)))
             self._refreshHeadingStatus()
             self._refreshTextColorButton()
             self._refreshWorkspaceTab()
             self._refreshDesktopIntegrationControls()
             if reload_advanced:
-                snapshot = self.app.getConfig().getConfigSnapshot()
+                snapshot = copy.deepcopy(self.app.getConfig().getConfigSnapshot())
+                self._advanced_base_snapshot = snapshot
                 self.editor_raw_config.setPlainText(json.dumps(snapshot, ensure_ascii=False, indent=2))
+                self._updateAdvancedApplyEnabled()
                 self._setAdvancedStatus("Loaded current in-memory config snapshot.")
             self.lbl_config_path.setText(self.app.getConfig().config_path.filename())
             self.lbl_data_path.setText(self.app.getDataDirectory())
@@ -436,10 +574,14 @@ class SettingsDialog(ScreenSafeDialog):
 
     def _refreshHeadingStatus(self):
         current = self.app.getBoardHeadingFontFamily()
+        resolved = getResolvedBoardHeadingFontFamily(current)
         if current:
-            self.lbl_heading_status.setText(f"Using {current}")
+            if current.casefold() == resolved.casefold():
+                self.lbl_heading_status.setText(f"Using {resolved}")
+            else:
+                self.lbl_heading_status.setText(f"Using {resolved} (fallback for unavailable {current})")
         else:
-            self.lbl_heading_status.setText("Using default stack: Bahnschrift SemiCondensed, Trebuchet MS, Inter, Arial")
+            self.lbl_heading_status.setText(f"Using default: {resolved}")
 
     def _refreshTextColorButton(self):
         color = self.app.getUiTextColor() or DEFAULT_UI_TEXT_COLOR
@@ -529,15 +671,13 @@ class SettingsDialog(ScreenSafeDialog):
         self.lbl_appearance_status.setStyleSheet(f"color: {color};")
 
     def _setAppearanceStatus(self, message, tone="info"):
+        self._appearance_status_timer.stop()
         self._appearance_status_message = str(message or "")
         self._appearance_status_tone = str(tone or "info")
-        self._appearance_status_token += 1
         self._renderAppearanceStatus()
-        return self._appearance_status_token
 
-    def _clearAppearanceStatus(self, token=None):
-        if token is not None and token != self._appearance_status_token:
-            return
+    def _clearAppearanceStatus(self):
+        self._appearance_status_timer.stop()
         self._appearance_status_message = ""
         self._appearance_status_tone = "muted"
         self._renderAppearanceStatus()
@@ -547,13 +687,75 @@ class SettingsDialog(ScreenSafeDialog):
         self.lbl_advanced_status.setText(str(message or ""))
         self.lbl_advanced_status.setStyleSheet(f"color: {color};")
 
+    def _settingsTabChanged(self, index):
+        if self.tabs.widget(index) is self.advanced_tab and not self._advancedDraftIsDirty():
+            self.refreshFromApp(reload_advanced=True)
+
+    def _advancedDraftIsDirty(self):
+        if self._advanced_base_snapshot is None:
+            return False
+        try:
+            draft = json.loads(self.editor_raw_config.toPlainText())
+        except ValueError:
+            # A partially typed JSON document must survive a tab switch.
+            return True
+        return draft != self._advanced_base_snapshot
+
+    def _updateAdvancedApplyEnabled(self):
+        if hasattr(self, "btn_apply_config"):
+            self.btn_apply_config.setEnabled(self._advancedDraftIsDirty())
+
+    @staticmethod
+    def _mergeConfigSnapshots(base, live, draft, path=(), conflict_choice=None):
+        """Three-way merge config values, preserving deletions and key boundaries."""
+        if base is _CONFIG_MISSING and isinstance(draft, dict) and isinstance(live, dict):
+            base = {}
+        if all(isinstance(value, dict) for value in (base, live, draft)):
+            result, conflicts = {}, []
+            for key in dict.fromkeys((*base.keys(), *live.keys(), *draft.keys())):
+                child_path = (*path, key)
+                merged, child_conflicts = SettingsDialog._mergeConfigSnapshots(
+                    base.get(key, _CONFIG_MISSING),
+                    live.get(key, _CONFIG_MISSING),
+                    draft.get(key, _CONFIG_MISSING),
+                    child_path,
+                    conflict_choice,
+                )
+                if merged is not _CONFIG_MISSING:
+                    result[key] = merged
+                conflicts.extend(child_conflicts)
+            return result, conflicts
+        if draft == base:
+            return live, []
+        if live == base or live == draft:
+            return draft, []
+        selected = live if conflict_choice == "current" else draft
+        return selected, [path]
+
+    def _chooseConfigConflictResolution(self, conflicts):
+        box = QMessageBox(self)
+        box.setWindowTitle("Config Changed Elsewhere")
+        box.setText("Some settings changed both in the draft and in the current app config.")
+        box.setInformativeText("\n".join(" › ".join(path) for path in conflicts))
+        current_button = box.addButton("Use Current", QMessageBox.YesRole)
+        draft_button = box.addButton("Use Draft", QMessageBox.NoRole)
+        box.addButton(QMessageBox.Cancel)
+        box.setDefaultButton(current_button)
+        box.exec_()
+        clicked = box.clickedButton()
+        if clicked is current_button:
+            return "current"
+        if clicked is draft_button:
+            return "draft"
+        return "cancel"
+
     def _applyAppearanceChange(self, action_message, callback, success_message):
-        token = self._setAppearanceStatus(action_message, tone="info")
+        self._setAppearanceStatus(action_message, tone="info")
         QApplication.processEvents()
         callback()
         self.applyStyles()
-        token = self._setAppearanceStatus(success_message, tone="success")
-        QTimer.singleShot(1500, lambda token=token: self._clearAppearanceStatus(token))
+        self._setAppearanceStatus(success_message, tone="success")
+        self._appearance_status_timer.start(1500)
 
     def _themeChanged(self, _index):
         if self._building:
@@ -578,18 +780,20 @@ class SettingsDialog(ScreenSafeDialog):
     def _menuScaleChanged(self, value):
         if self._building:
             return
-        self.app.setMenuScale(value)
+        self.app.setMenuScale(value / 100.0)
         self.applyStyles()
 
     def _cardScaleChanged(self, value):
         if self._building:
             return
-        self.app.setCardFontScale(value)
+        self.app.setCardFontScale(value / 100.0)
 
     def _uiFontScaleChanged(self, value):
         if self._building:
             return
-        self.app.setUiFontScale(value)
+        self.app.setUiFontScale(value / 100.0)
+        with QSignalBlocker(self.spin_ui_font_scale):
+            self.spin_ui_font_scale.setValue(clampUiFontScale(self.app.getUiFontScale()) * 100)
         self.applyStyles()
 
     def _headingFontChanged(self, font):
@@ -685,12 +889,12 @@ class SettingsDialog(ScreenSafeDialog):
         dialog = GlobalColumnTypesDialog(self.app, parent=self)
         if dialog.exec_() != QDialog.Accepted:
             return
-        self.refreshFromApp(reload_advanced=True)
+        self.refreshFromApp(reload_advanced=False)
         self._setWorkspaceStatus("Global column types updated.")
 
     def _parseRawConfig(self):
         try:
-            parsed = json.loads(self.editor_raw_config.toPlainText() or "{}")
+            parsed = json.loads(self.editor_raw_config.toPlainText())
         except Exception as exc:
             raise ValueError(f"Invalid JSON: {exc}")
         return self.app.getConfig().validateConfigSnapshot(parsed)
@@ -707,7 +911,20 @@ class SettingsDialog(ScreenSafeDialog):
 
     def applyRawConfig(self):
         try:
-            normalized = self._parseRawConfig()
+            draft = json.loads(self.editor_raw_config.toPlainText())
+            if not isinstance(draft, dict):
+                raise ValueError("Config must be a JSON object.")
+            live = copy.deepcopy(self.app.getConfig().getConfigSnapshot())
+            base = self._advanced_base_snapshot
+            merged, conflicts = self._mergeConfigSnapshots(base, live, draft)
+            if conflicts:
+                resolution = self._chooseConfigConflictResolution(conflicts)
+                if resolution == "cancel":
+                    return
+                merged, _ = self._mergeConfigSnapshots(
+                    base, live, draft, conflict_choice=resolution
+                )
+            normalized = self.app.getConfig().validateConfigSnapshot(merged)
             self.app.replaceConfig(normalized)
         except Exception as exc:
             self._setAdvancedStatus(str(exc), failed=True)
@@ -738,10 +955,7 @@ class GlobalColumnTypesDialog(ScreenSafeDialog):
         self._loadFromApp()
 
     def _initUi(self):
-        layout = QVBoxLayout()
-        layout.setContentsMargins(12, 12, 12, 12)
-        layout.setSpacing(10)
-        self.setLayout(layout)
+        layout, footer = self.buildScrollableContent()
 
         info = QLabel(
             "Global column types are shared defaults for alias matching and accent colors across boards."
@@ -777,10 +991,11 @@ class GlobalColumnTypesDialog(ScreenSafeDialog):
         dialog_buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel, Qt.Horizontal, self)
         dialog_buttons.accepted.connect(self.applyAndAccept)
         dialog_buttons.rejected.connect(self.reject)
-        layout.addWidget(dialog_buttons)
+        footer.addWidget(dialog_buttons)
 
         self.btn_add_type.clicked.connect(self.addCustomType)
         self.btn_remove_type.clicked.connect(self.removeSelectedType)
+        self.setStyleSheet(getSettingsDialogStyle(self.app.getMenuScale()))
         self.applyStyles()
 
     def applyStyles(self):
@@ -935,16 +1150,15 @@ class BoardColumnTypesDialog(ScreenSafeDialog):
         self._loadFromBoard()
 
     def _initUi(self):
-        layout = QVBoxLayout()
-        layout.setContentsMargins(12, 12, 12, 12)
-        layout.setSpacing(10)
-        self.setLayout(layout)
+        layout, footer = self.buildScrollableContent()
 
         self.tabs = QTabWidget(self)
         layout.addWidget(self.tabs, 1)
 
         self.types_tab = QWidget(self)
+        self.types_tab.setAttribute(Qt.WA_StyledBackground, True)
         self.columns_tab = QWidget(self)
+        self.columns_tab.setAttribute(Qt.WA_StyledBackground, True)
         self.tabs.addTab(self.types_tab, "Types")
         self.tabs.addTab(self.columns_tab, "Columns")
 
@@ -954,7 +1168,8 @@ class BoardColumnTypesDialog(ScreenSafeDialog):
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel, Qt.Horizontal, self)
         buttons.accepted.connect(self.applyAndAccept)
         buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
+        footer.addWidget(buttons)
+        self.setStyleSheet(getSettingsDialogStyle(self.app.getMenuScale()))
 
     def _buildTypesTab(self):
         layout = QVBoxLayout()

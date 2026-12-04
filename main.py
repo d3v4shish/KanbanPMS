@@ -19,7 +19,6 @@ from ui.const import (
     DEFAULT_BOARD_HEADING_FONT_FAMILY,
     DEFAULT_CARD_FONT_SCALE,
     DEFAULT_MENU_SCALE,
-    DEFAULT_STYLE_PRESET,
     DEFAULT_UI_FONT_SCALE,
     clampCardFontScale,
     clampMenuScale,
@@ -633,6 +632,8 @@ GApp = App()  # global App wide settings and stuff
 class EscapeClearFocusFilter(QObject):
     def eventFilter(self, obj, event):
         if event.type() == QEvent.KeyPress and event.key() == Qt.Key_Escape:
+            if QApplication.activeModalWidget() or QApplication.activePopupWidget():
+                return False
             widget = QApplication.focusWidget()
             if widget:
                 widget.clearFocus()

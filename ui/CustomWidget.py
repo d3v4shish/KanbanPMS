@@ -2,6 +2,9 @@ from PyQt5.QtWidgets import QSplitter, QWidget, QApplication
 from PyQt5.QtCore import Qt
 from PyQt5.QtWidgets import QLineEdit, QStackedWidget, QApplication, QWidget, QLabel, QPushButton, QTextEdit
 from PyQt5.QtCore import Qt, pyqtSignal, QSignalBlocker
+from PyQt5.QtCore import QRect
+from PyQt5.QtGui import QPainter
+from PyQt5.QtWidgets import QComboBox, QStyle, QStyleOptionComboBox
 
 from .const import *
 from .utils import *
@@ -55,6 +58,21 @@ class MinimizableSplitter(QSplitter):
 ##
 # Custom Selectable Button
 ##
+class ChevronComboBox(QComboBox):
+    """Paint the shared palette chevron for styled dropdowns."""
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        option = QStyleOptionComboBox()
+        self.initStyleOption(option)
+        arrow = self.style().subControlRect(QStyle.CC_ComboBox, option, QStyle.SC_ComboBoxArrow, self)
+        bounds = QRect(0, 0, 12, 12)
+        bounds.moveCenter(arrow.center())
+        painter = QPainter(self)
+        getAppIcon("expand_more", getIconTint()).paint(painter, bounds)
+        painter.end()
+
+
 class SelectableButton(QPushButton):
     """ 
     - keeps the clicked button highlighted.
@@ -95,10 +113,18 @@ class ClickableStatusLabel(QLabel):
 
     def setInteractive(self, interactive):
         self._interactive = bool(interactive)
+        self.setFocusPolicy(Qt.StrongFocus if self._interactive else Qt.NoFocus)
         self.setCursor(Qt.PointingHandCursor if self._interactive else Qt.ArrowCursor)
 
     def isInteractive(self):
         return self._interactive
+
+    def keyPressEvent(self, event):
+        if self._interactive and event.key() in (Qt.Key_Return, Qt.Key_Enter, Qt.Key_Space):
+            self.clicked.emit()
+            event.accept()
+            return
+        super().keyPressEvent(event)
 
     def mouseReleaseEvent(self, ev):
         if self._interactive and ev.button() == Qt.LeftButton:
@@ -176,6 +202,12 @@ class Title(QStackedWidget):
         self.addWidget(self.label)
         self.setCurrentWidget(self.label)
         self.line_edit.returnPressed.connect(self.toggle)
+        self.currentChanged.connect(self.updateGeometry)
+
+    def sizeHint(self):
+        if self.property("naturalTitleWidth") and self.currentWidget() is self.label:
+            return self.label.sizeHint()
+        return super().sizeHint()
 
     def getEditor(self):
         return self.line_edit
@@ -212,6 +244,7 @@ class Title(QStackedWidget):
         display_text = self._displayText(text)
         if self.label.text() != display_text:
             self.label.setText(display_text)
+            self.updateGeometry()
         if self.line_edit.text() != text:
             blocker = QSignalBlocker(self.line_edit)
             self.line_edit.setText(text)

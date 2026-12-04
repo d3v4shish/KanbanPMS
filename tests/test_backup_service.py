@@ -1,6 +1,5 @@
 import os
 import tempfile
-import time
 import unittest
 import zipfile
 
@@ -73,34 +72,32 @@ class BackupServiceTests(unittest.TestCase):
     def test_prune_backups_retains_newest_twenty(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             service = BackupService(data_root=temp_dir, backup_dir=temp_dir)
-            created = []
-            for index in range(22):
-                path = os.path.join(temp_dir, f"backup-{index:02d}.zip")
-                with open(path, "wb") as handle:
-                    handle.write(b"zip")
-                stamp = time.time() - (50 - index)
-                os.utime(path, (stamp, stamp))
-                created.append(path)
+            managed = [f"kanbanpms-backup-20261201T120000000000Z-{index:08x}.zip" for index in range(22)]
+            unrelated = ["reports.zip", "kanbanpms-backup-manual.zip", f"{managed[-1]}.tmp", "newer.zip"]
+            for index, name in enumerate([*unrelated[:3], *managed, unrelated[-1]]):
+                path = os.path.join(temp_dir, name)
+                with zipfile.ZipFile(path, "w") as archive:
+                    archive.writestr("fixture.txt", name)
+                os.utime(path, (100 + index, 100 + index))
 
             service.pruneBackups()
-            remaining = sorted(name for name in os.listdir(temp_dir) if name.endswith(".zip"))
-            self.assertEqual(len(remaining), 20)
-            self.assertNotIn("backup-00.zip", remaining)
-            self.assertNotIn("backup-01.zip", remaining)
+            self.assertCountEqual(os.listdir(temp_dir), [*managed[2:], *unrelated])
+            self.assertEqual(service.latestBackupPath(), os.path.join(temp_dir, managed[-1]))
 
-    def test_latest_backup_path_returns_newest_zip(self):
+    def test_latest_backup_path_ignores_unrelated_zips(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             service = BackupService(data_root=temp_dir, backup_dir=temp_dir)
-            older = os.path.join(temp_dir, "older.zip")
-            newer = os.path.join(temp_dir, "newer.zip")
-            for path in (older, newer):
-                with open(path, "wb") as handle:
-                    handle.write(b"zip")
-            now = time.time()
-            os.utime(older, (now - 60, now - 60))
-            os.utime(newer, (now, now))
+            unrelated = os.path.join(temp_dir, "reports.zip")
+            with zipfile.ZipFile(unrelated, "w") as archive:
+                archive.writestr("fixture.txt", "report")
+            self.assertEqual(service.latestBackupPath(), "")
 
-            self.assertEqual(os.path.abspath(newer), os.path.abspath(service.latestBackupPath()))
+            link = os.path.join(temp_dir, "kanbanpms-backup-20261201T120000000000Z-00000000.zip")
+            try:
+                os.symlink(unrelated, link)
+            except (NotImplementedError, OSError):
+                self.skipTest("This environment cannot create a symlink.")
+            self.assertEqual(service.latestBackupPath(), "")
 
     def test_flush_failure_aborts_backup(self):
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -138,6 +135,7 @@ class BackupServiceTests(unittest.TestCase):
             self.assertNotEqual(os.path.basename(first), os.path.basename(second))
             self.assertTrue(os.path.isfile(first))
             self.assertTrue(os.path.isfile(second))
+            self.assertIn(service.latestBackupPath(), (first, second))
             self.assertFalse(any(name.endswith(".tmp") for name in os.listdir(backup_dir)))
 
 

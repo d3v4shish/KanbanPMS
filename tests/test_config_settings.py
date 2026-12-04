@@ -48,7 +48,8 @@ class ConfigSettingsTests(unittest.TestCase):
 
                 config_module = self._reload_config_module()
                 cfg = config_module.Config()
-                self.assertEqual(cfg.getStylePreset(), "default")
+                self.assertEqual(cfg.getTheme(), "terracotta")
+                self.assertEqual(cfg.getStylePreset(), "classic gtk")
                 self.assertEqual(cfg.getCategoryBoardSort("Later")["mode"], "manual")
                 self.assertEqual(cfg.getCategoryBoardSort("Later")["selected_column_name"], "")
 
@@ -63,6 +64,45 @@ class ConfigSettingsTests(unittest.TestCase):
                 self.assertEqual(cfg.getStylePreset(), "bento")
                 self.assertEqual(cfg.getCategoryBoardSort("Later")["mode"], "selected_column")
                 self.assertEqual(cfg.getCategoryBoardSort("Later")["selected_column_name"], "in-progress")
+        finally:
+            self._restore_profile_envs(original_env or {})
+
+    def test_theme_migration_and_restart(self):
+        original_env = None
+        try:
+            with tempfile.TemporaryDirectory() as temp_dir:
+                original_env = self._set_profile_envs(temp_dir)
+                cfg = self._reload_config_module().Config()
+                cfg.setStylePreset("bento")
+                cfg.setUiTextColor("#123456")
+                path = cfg.config_path.filename()
+                profile = cfg.getConfigSnapshot()
+                cases = (
+                    ("paper", "terracotta"), ("linen", "terracotta"),
+                    (" Classic GTK ", "cool gray"), ("matte", "black"), ("ash", "black"),
+                    ("harbor", "blueprint"), ("spruce", "blueprint"), ("unknown", "terracotta"),
+                    (None, "terracotta"),
+                )
+                for saved, expected in cases:
+                    with self.subTest(saved=saved):
+                        snapshot = dict(profile)
+                        if saved is None:
+                            snapshot.pop("Theme")
+                        else:
+                            snapshot["Theme"] = saved
+                        with open(path, "w", encoding="utf-8") as handle:
+                            json.dump(snapshot, handle)
+                        cfg.reloadConfigFromDisk()
+                        self.assertEqual(cfg.getTheme(), expected)
+                        with open(path, encoding="utf-8") as handle:
+                            self.assertEqual(json.load(handle)["Theme"], expected)
+                        self.assertEqual(cfg.getStylePreset(), "bento")
+                        self.assertEqual(cfg.getUiTextColor(), "#123456")
+                for theme in ("terracotta", "cool gray", "black", "blueprint"):
+                    cfg.setTheme(theme)
+                    cfg = self._reload_config_module().Config()
+                    self.assertEqual(cfg.getTheme(), theme)
+                self.assertEqual(cfg.replaceConfig({**profile, "Theme": "ash"})["Theme"], "black")
         finally:
             self._restore_profile_envs(original_env or {})
 
@@ -109,6 +149,34 @@ class ConfigSettingsTests(unittest.TestCase):
                 self.assertEqual(reloaded["UiFontScale"], 1.35)
                 self.assertEqual(reloaded["UiTextColor"], "#abcdef")
                 self.assertEqual(reloaded["BoardHeadingFontFamily"], "Bahnschrift SemiCondensed")
+        finally:
+            self._restore_profile_envs(original_env or {})
+
+    def test_retired_presets_migrate_on_load_and_reload(self):
+        original_env = None
+        try:
+            with tempfile.TemporaryDirectory() as temp_dir:
+                original_env = self._set_profile_envs(temp_dir)
+                cfg = self._reload_config_module().Config()
+                cfg.setTheme("terracotta")
+                path = cfg.config_path.filename()
+                original = cfg.getConfigSnapshot()
+                for preset in ("default", " Compact ", "comfortable", "lined", "unknown", "", None, []):
+                    with self.subTest(preset=preset):
+                        with open(path, "w", encoding="utf-8") as handle:
+                            json.dump({**original, "StylePreset": preset}, handle)
+                        cfg.reloadConfigFromDisk()
+                        self.assertEqual(cfg.getStylePreset(), "classic gtk")
+                        self.assertEqual(cfg.getTheme(), "terracotta")
+                        with open(path, encoding="utf-8") as handle:
+                            self.assertEqual(json.load(handle)["StylePreset"], "classic gtk")
+                missing = {key: value for key, value in original.items() if key != "StylePreset"}
+                with open(path, "w", encoding="utf-8") as handle:
+                    json.dump(missing, handle)
+                self.assertEqual(self._reload_config_module().Config().getStylePreset(), "classic gtk")
+                self.assertEqual(cfg.replaceConfig({**original, "StylePreset": " BENTO "})["StylePreset"], "bento")
+                cfg.setStylePreset("lined")
+                self.assertEqual(cfg.getConfigSnapshot()["StylePreset"], "classic gtk")
         finally:
             self._restore_profile_envs(original_env or {})
 
@@ -355,9 +423,9 @@ class ConfigSettingsTests(unittest.TestCase):
                 cfg = config_module.Config()
 
                 with patch("common.config.writeJson", side_effect=PermissionError("locked")):
-                    cfg.setTheme("paper")
+                    cfg.setTheme("blueprint")
 
-                self.assertEqual(cfg.getTheme(), "paper")
+                self.assertEqual(cfg.getTheme(), "blueprint")
         finally:
             self._restore_profile_envs(original_env or {})
 

@@ -2,7 +2,7 @@ from PyQt5.QtCore import QEvent, QPoint, QRect, QRectF, Qt, pyqtSignal
 from PyQt5.QtGui import QColor, QPainter, QPainterPath, QPen
 from PyQt5.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
-from .const import UI_COLORS, clampMenuScale, getTopToolbarButtonStyle
+from .const import UI_COLORS, clampMenuScale, getMenuMetrics, getTopToolbarButtonStyle, isClassicGtk
 
 
 class OnboardingTour(QWidget):
@@ -73,6 +73,7 @@ class OnboardingTour(QWidget):
 
     def _applyStyle(self):
         scale = self._scale()
+        metrics = getMenuMetrics(scale)
         self.card.setStyleSheet(
             f"""
 QFrame#onboarding-tour-card {{
@@ -83,7 +84,7 @@ QFrame#onboarding-tour-card {{
 }}
 QLabel#onboarding-tour-counter {{
     color: {UI_COLORS['text_muted']};
-    font-size: {max(10, int(round(11 * scale)))}px;
+    font-size: {metrics["toolbar_font"] if isClassicGtk() else max(10, round(11 * scale))}px;
     font-weight: 700;
 }}
 QLabel#onboarding-tour-title {{
@@ -93,7 +94,7 @@ QLabel#onboarding-tour-title {{
 }}
 QLabel#onboarding-tour-body {{
     color: {UI_COLORS['text_secondary']};
-    font-size: {max(12, int(round(13 * scale)))}px;
+    font-size: {max(13, metrics["toolbar_font"]) if isClassicGtk() else max(12, round(13 * scale))}px;
     line-height: {max(18, int(round(19 * scale)))}px;
 }}
 """
@@ -202,6 +203,8 @@ QLabel#onboarding-tour-body {{
             return None
         provider = self._steps[index].get("target")
         target = provider() if callable(provider) else provider
+        if isinstance(target, QRect):
+            return target if target.isValid() else None
         if target is None:
             return None
         try:
@@ -227,6 +230,8 @@ QLabel#onboarding-tour-body {{
         return -1
 
     def _rectForTarget(self, target):
+        if isinstance(target, QRect):
+            return target
         if target is None or self._parent is None:
             return QRect()
         top_left = target.mapTo(self._parent, QPoint(0, 0))

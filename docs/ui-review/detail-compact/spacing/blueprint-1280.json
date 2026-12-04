@@ -1,0 +1,209 @@
+{
+  "theme": "blueprint",
+  "style_preset": "classic gtk",
+  "scale_source": 1.0,
+  "qt_scale_factor_override": "1.0",
+  "open_compact_card": false,
+  "large_text": true,
+  "requested_screen": null,
+  "screen_name": "",
+  "window_frame_geometry": [
+    14,
+    38,
+    1284,
+    724
+  ],
+  "screen_geometry": [
+    0,
+    0,
+    800,
+    600
+  ],
+  "available_geometry": [
+    0,
+    0,
+    800,
+    600
+  ],
+  "window_logical_size": [
+    1280,
+    720
+  ],
+  "device_pixel_ratio": 1.0,
+  "capture_pixel_size": [
+    1280,
+    720
+  ],
+  "expected_visible_columns": 3,
+  "boards": [
+    {
+      "name": "Release",
+      "expanded": true,
+      "hydrated": true,
+      "density": "detailed",
+      "viewport_width": 1082,
+      "visible_column_indices": [
+        0,
+        1,
+        2
+      ],
+      "visible_column_count": 3,
+      "fully_visible_column_count": 3,
+      "horizontal_scroll_max": 724,
+      "columns": [
+        {
+          "index": 0,
+          "name": "Backlog",
+          "width": 354,
+          "visible": true
+        },
+        {
+          "index": 1,
+          "name": "To Do",
+          "width": 354,
+          "visible": true
+        },
+        {
+          "index": 2,
+          "name": "In Progress",
+          "width": 354,
+          "visible": true
+        },
+        {
+          "index": 3,
+          "name": "Review",
+          "width": 354,
+          "visible": false
+        },
+        {
+          "index": 4,
+          "name": "Done",
+          "width": 354,
+          "visible": false
+        }
+      ],
+      "summary": {
+        "total": "Total 10",
+        "in-progress": "In Progress 2",
+        "done": "Done 2",
+        "blocked": "Blocked 0"
+      },
+      "header_in_first_view": true,
+      "sample_plain_card_height": 269,
+      "header_client_y": 81,
+      "expected_visible_columns": 3,
+      "column_fit_matches_target": true
+    },
+    {
+      "name": "Maintenance",
+      "expanded": true,
+      "hydrated": true,
+      "density": "compact",
+      "viewport_width": 1082,
+      "visible_column_indices": [
+        0,
+        1,
+        2
+      ],
+      "visible_column_count": 3,
+      "fully_visible_column_count": 3,
+      "horizontal_scroll_max": 724,
+      "columns": [
+        {
+          "index": 0,
+          "name": "Backlog",
+          "width": 354,
+          "visible": true
+        },
+        {
+          "index": 1,
+          "name": "To Do",
+          "width": 354,
+          "visible": true
+        },
+        {
+          "index": 2,
+          "name": "In Progress",
+          "width": 354,
+          "visible": true
+        },
+        {
+          "index": 3,
+          "name": "Review",
+          "width": 354,
+          "visible": false
+        },
+        {
+          "index": 4,
+          "name": "Done",
+          "width": 354,
+          "visible": false
+        }
+      ],
+      "summary": {
+        "total": "Total 9",
+        "in-progress": "In Progress 1",
+        "done": "Done 2",
+        "blocked": "Blocked 0"
+      },
+      "header_in_first_view": true,
+      "header_client_y": 598,
+      "expected_visible_columns": 3,
+      "column_fit_matches_target": true
+    },
+    {
+      "name": "Ideas",
+      "expanded": false,
+      "hydrated": true,
+      "density": "detailed",
+      "viewport_width": 100,
+      "visible_column_indices": [],
+      "visible_column_count": 0,
+      "fully_visible_column_count": 0,
+      "horizontal_scroll_max": 1336,
+      "columns": [
+        {
+          "index": 0,
+          "name": "Backlog",
+          "width": 280,
+          "visible": false
+        },
+        {
+          "index": 1,
+          "name": "To Do",
+          "width": 280,
+          "visible": false
+        },
+        {
+          "index": 2,
+          "name": "In Progress",
+          "width": 280,
+          "visible": false
+        },
+        {
+          "index": 3,
+          "name": "Review",
+          "width": 280,
+          "visible": false
+        },
+        {
+          "index": 4,
+          "name": "Done",
+          "width": 280,
+          "visible": false
+        }
+      ],
+      "summary": {
+        "total": "Total 4",
+        "in-progress": "In Progress 1",
+        "done": "Done 1",
+        "blocked": "Blocked 0"
+      },
+      "header_in_first_view": false,
+      "header_client_y": 793,
+      "expected_visible_columns": 3,
+      "column_fit_matches_target": true
+    }
+  ],
+  "note": "Offscreen client rendering; desktop decorations are not captured."
+}

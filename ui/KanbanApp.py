@@ -3,11 +3,12 @@ import re
 import time
 from datetime import datetime
 
+from PyQt5 import sip
 from PyQt5.QtWidgets import (
     QApplication, QWidget, QVBoxLayout, QPushButton, QProgressBar, QAbstractButton,
     QHBoxLayout, QScrollArea, QSplitter, QLabel, QLineEdit, QSizePolicy,
     QTextEdit, QPlainTextEdit, QComboBox, QDateEdit, QShortcut, QFileDialog, QInputDialog, QMessageBox,
-    QAction, QActionGroup, QMenu, QToolButton,
+    QAction, QActionGroup, QDialog, QMenu, QMenuBar, QToolButton, QStyle,
 )
 from PyQt5.QtCore import Qt, QEvent, QPoint, QRect, QSignalBlocker, QThread, QTimer, pyqtSignal
 from PyQt5.QtGui import QKeySequence
@@ -131,12 +132,6 @@ class BoardsUiManager:
         board.deleteLater()
         
     
-    def hideBoard(self, board: CollapsibleKanbanBoard):
-        board.hideColumns()
-    
-    def showBoard(self, board: CollapsibleKanbanBoard):
-        board.showColumns()
-    
     def hideAllBoards(self):
         for board in self.boards:
             board.hideColumns()
@@ -231,12 +226,6 @@ class BoardsUiManager:
             return board
         return group[index + 1]
 
-    def canMoveBoardUp(self, board):
-        return self.previousBoardInPinGroup(board) != board
-
-    def canMoveBoardDown(self, board):
-        return self.nextBoardInPinGroup(board) != board
-
     def getDisplayOrderedBoards(self, sort_mode=BOARD_SORT_MODE_MANUAL, selected_column_name=""):
         if sort_mode == BOARD_SORT_MODE_MANUAL:
             return sorted(
@@ -273,7 +262,6 @@ class BoardsUiManager:
         for board in self.boards:
             self.layout.removeWidget(board)
         for index, board in enumerate(ordered):
-            board.display_index = index
             self.layout.insertWidget(index, board)
         self._last_display_signature = signature
         return ordered
@@ -330,6 +318,13 @@ class PrepareBoardTaskViewsWorker(QThread):
 # - Actual vertical list of Kanban Boards.
 # 
 ##
+class ToolbarSurface(QWidget):
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        bento_radius = 0 if self.objectName() == "kanban-toolbar-row" else None
+        paintBottomShadow(self, UI_COLORS["app_bg"], depth=2, bento_radius=bento_radius)
+
+
 class KanbanApp(QWidget):
     boardLoadCompleted = pyqtSignal()
 
@@ -356,7 +351,9 @@ class KanbanApp(QWidget):
         self.saver = self.app.getNewSaver(directory)
         self.directory = directory
         self._pending_search_query = ""
-        self._pending_clear_by_board_id = {}
+        self._pending_add_board_id = None
+        self._pending_add_column_id = None
+        self._applied_search_query = ""
         self._last_save_status = ""
         self._save_status_failed = False
         self._save_status_interactive = False
@@ -391,6 +388,7 @@ class KanbanApp(QWidget):
         self._vim_pending_prefix = ""
         self.keyboard_selected_board = None
         self.hint_overlay = None
+        self._chrome_host = None
         self._keyboard_event_filter_installed = False
         self.category_name = os.path.basename(self.directory or "") or "default"
         stored_sort = self.app.getConfig().getCategoryBoardSort(self.category_name)
@@ -476,25 +474,6 @@ class KanbanApp(QWidget):
     #
     # UI
     #
-    def createMenuStripButton(self, label, menu):
-        button = QToolButton(self)
-        button.setText(label)
-        button.setToolTip(f"Open {label} menu")
-        button.setPopupMode(QToolButton.InstantPopup)
-        button.setMenu(menu)
-        button.setCursor(Qt.PointingHandCursor)
-        button.setToolButtonStyle(Qt.ToolButtonTextOnly)
-        button.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
-        return button
-
-    def createToolbarIconButton(self, tooltip, icon_name):
-        button = QPushButton("", self)
-        button.setToolTip(tooltip)
-        button.setCursor(Qt.PointingHandCursor)
-        button.setProperty("appIconName", icon_name)
-        button.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
-        return button
-
     def _formatShortcutText(self, shortcut):
         if isinstance(shortcut, QAction):
             sequence = shortcut.shortcut()
@@ -520,12 +499,6 @@ class KanbanApp(QWidget):
 
     def _applyShortcutTooltips(self):
         self.btn_add_board_toolbar.setToolTip(self._tooltipWithShortcut("Add Board", self.action_add_board))
-        self.btn_expand_all_toolbar.setToolTip(
-            self._tooltipWithShortcut("Expand All Boards", self.action_expand_all_boards)
-        )
-        self.btn_collapse_all_toolbar.setToolTip(
-            self._tooltipWithShortcut("Collapse All Boards", self.action_collapse_all_boards)
-        )
         self.input_search.setToolTip(self._tooltipWithShortcut("Search boards, columns, cards", self.search_shortcut))
 
     def configureKeyboardShortcuts(self):
@@ -534,6 +507,7 @@ class KanbanApp(QWidget):
         self._registerActionShortcut(self.action_import_data, "Ctrl+Shift+I")
         self._registerActionShortcut(self.action_export_data, "Ctrl+Shift+E")
         self._registerActionShortcut(self.action_toggle_sidebar, "Ctrl+B")
+        self._registerActionShortcut(self.action_jump_to_board, "Ctrl+Shift+J")
         self._registerActionShortcut(self.action_settings, "Ctrl+,")
         self._registerActionShortcut(self.action_quit, "Ctrl+Q")
         self._registerActionShortcut(self.action_vim_navigation_mode, "Ctrl+Alt+V")
@@ -608,6 +582,7 @@ class KanbanApp(QWidget):
         self.category_menu.addAction(self.action_choose_selected_column)
 
         self.action_toggle_sidebar = QAction("Toggle Sidebar", self)
+        self.action_jump_to_board = QAction("Jump to board…", self)
         self.action_show_archived = QAction("Show Archived Cards", self, checkable=True)
         self.action_vim_navigation_mode = QAction("Vim Navigation Mode", self, checkable=True)
         self.action_expand_selected_board = QAction("Expand Selected Board", self)
@@ -640,6 +615,7 @@ class KanbanApp(QWidget):
         self.card_scale_menu.addAction(self.action_card_scale_reset)
         self.card_scale_menu.addAction(self.action_card_scale_larger)
         self.view_menu.addAction(self.action_toggle_sidebar)
+        self.view_menu.addAction(self.action_jump_to_board)
         self.view_menu.addAction(self.action_show_archived)
         self.view_menu.addAction(self.action_vim_navigation_mode)
         self.view_menu.addSeparator()
@@ -669,7 +645,7 @@ class KanbanApp(QWidget):
         self.style_preset_action_group.setExclusive(True)
         self.style_preset_actions = {}
         for preset_name in getStylePresetOptions():
-            label = "Default" if preset_name == DEFAULT_STYLE_PRESET else preset_name.title()
+            label = STYLE_PRESET_LABELS[preset_name]
             action = QAction(label, self, checkable=True)
             self.style_preset_action_group.addAction(action)
             self.style_preset_menu.addAction(action)
@@ -695,60 +671,70 @@ class KanbanApp(QWidget):
         self.menu_row_layout.setSpacing(8)
         self.menu_row_host.setLayout(self.menu_row_layout)
 
-        self.btn_file_menu = self.createMenuStripButton("File", self.file_menu)
-        self.btn_category_menu = self.createMenuStripButton("Category", self.category_menu)
-        self.btn_view_menu = self.createMenuStripButton("View", self.view_menu)
-        self.btn_style_menu = self.createMenuStripButton("Style", self.style_menu)
-        self.btn_help_menu = self.createMenuStripButton("Help", self.help_menu)
-        for button in (
-            self.btn_file_menu,
-            self.btn_category_menu,
-            self.btn_view_menu,
-            self.btn_style_menu,
-            self.btn_help_menu,
+        self.menu_bar = QMenuBar(self.menu_row_host)
+        self.menu_bar.setNativeMenuBar(False)
+        for title, menu in (
+            ("&File", self.file_menu), ("&Category", self.category_menu),
+            ("&View", self.view_menu), ("&Style", self.style_menu), ("&Help", self.help_menu),
         ):
-            self.menu_row_layout.addWidget(button)
-        self.menu_row_layout.addStretch(1)
+            menu.setTitle(title)
+            self.menu_bar.addMenu(menu)
+        self.menu_row_layout.addWidget(self.menu_bar)
 
-        self.toolbar_row_host = QWidget(self)
+        self.toolbar_row_host = ToolbarSurface(self)
         self.toolbar_row_host.setObjectName("kanban-toolbar-row")
         self.toolbar_row_host.setAttribute(Qt.WA_StyledBackground, True)
+        self.jump_board_button = QPushButton("Jump to board", self.toolbar_row_host)
+        self.jump_board_button.setAccessibleName("Jump to board")
+        self.jump_board_button.clicked.connect(self.openBoardPicker)
+        self.category_picker = QToolButton(self.toolbar_row_host)
+        self.category_picker.setAccessibleName("Switch category")
+        self.category_picker.setPopupMode(QToolButton.InstantPopup)
+        category_choices = QMenu(self.category_picker)
+        category_choices.aboutToShow.connect(self._populateCategoryPicker)
+        self.category_picker.setMenu(category_choices)
+        self.category_picker.hide()
         self.toolbar_rows_layout = QVBoxLayout()
         self.toolbar_rows_layout.setContentsMargins(10, 8, 10, 8)
         self.toolbar_rows_layout.setSpacing(6)
         self.layout_top_btns = QHBoxLayout()
         self.layout_top_btns.setContentsMargins(0, 0, 0, 0)
         self.layout_top_btns.setSpacing(8)
-        self.toolbar_secondary_host = QWidget(self.toolbar_row_host)
-        self.layout_top_secondary = QHBoxLayout()
-        self.layout_top_secondary.setContentsMargins(0, 0, 0, 0)
-        self.layout_top_secondary.setSpacing(8)
-        self.toolbar_secondary_host.setLayout(self.layout_top_secondary)
         self.toolbar_rows_layout.addLayout(self.layout_top_btns)
-        self.toolbar_rows_layout.addWidget(self.toolbar_secondary_host)
         self.toolbar_row_host.setLayout(self.toolbar_rows_layout)
 
         self.input_search = QLineEdit()
-        self.btn_add_board_toolbar = self.createToolbarIconButton("Add Board", "add")
-        self.btn_expand_all_toolbar = self.createToolbarIconButton("Expand All Boards", "expand_more")
-        self.btn_collapse_all_toolbar = self.createToolbarIconButton("Collapse All Boards", "expand_less")
+        self.input_search.setMinimumWidth(150)
+        self.btn_add_board_toolbar = QPushButton("New Board", self)
+        self.btn_add_board_toolbar.setCursor(Qt.PointingHandCursor)
+        self.btn_add_board_toolbar.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         self.toolbar_more = QToolButton(self)
-        self.toolbar_more.setText("⋮")
-        self.toolbar_more.setToolTip("Board display actions")
-        self.toolbar_more.setProperty("appIconName", "more_horiz")
+        self.toolbar_more.setText("Stack options")
+        self.toolbar_more.setToolTip("Display and sort boards in this category")
+        self.toolbar_more.setToolButtonStyle(Qt.ToolButtonTextOnly)
         self.toolbar_more.setPopupMode(QToolButton.InstantPopup)
         toolbar_menu = QMenu(self.toolbar_more)
-        toolbar_menu.addAction("Expand all boards", self.btn_expand_all_toolbar.click)
-        toolbar_menu.addAction("Collapse all boards", self.btn_collapse_all_toolbar.click)
+        toolbar_menu.addActions((self.action_expand_all_boards, self.action_collapse_all_boards))
         self.toolbar_more.setMenu(toolbar_menu)
-        self.btn_expand_all_toolbar.hide()
-        self.btn_collapse_all_toolbar.hide()
-        self.cmb_priority_filter = QComboBox()
-        self.cmb_due_filter = QComboBox()
+        sort_actions = toolbar_menu.addMenu("Sort boards")
+        sort_actions.addActions(list(self.sort_actions.values()))
+        toolbar_menu.addAction(self.action_show_archived)
+        self.filters_button = QToolButton(self)
+        self.filters_button.setText("Filters")
+        self.filters_button.setPopupMode(QToolButton.InstantPopup)
+        self.filters_menu = QMenu(self.filters_button)
+        self.filters_button.setMenu(self.filters_menu)
+        self.clear_filters_button = QPushButton("Clear filters", self)
+        self.clear_filters_button.setAccessibleName("Clear filters")
+        self.clear_filters_button.clicked.connect(self.clearWorkspaceFilters)
+        self.cmb_priority_filter = ChevronComboBox()
+        self.cmb_due_filter = ChevronComboBox()
         self.cmb_priority_filter.setToolTip("Filter visible cards by priority.")
         self.cmb_due_filter.setToolTip("Filter visible cards by due date.")
         self.lbl_save_status = ClickableStatusLabel("Idle", self)
-        self.lbl_backup_status = QLabel("Backup pending", self)
+        self.lbl_backup_status = ClickableStatusLabel("Backup pending", self)
+        self.lbl_backup_status.setInteractive(True)
+        self.lbl_backup_status.clicked.connect(self.showBackupActions)
         self.lbl_backup_status.setToolTip("Shows when the last workspace backup completed or failed.")
         self.btn_retry_save = QPushButton("")
         self.undo_banner = QWidget()
@@ -764,6 +750,7 @@ class KanbanApp(QWidget):
         self.undo_banner_layout.addWidget(self.undo_banner_button)
         self.undo_banner.hide()
         self.input_search.setPlaceholderText("Search boards, columns, cards")
+        self.input_search.setAccessibleName("Search boards, columns, cards")
         self.cmb_priority_filter.addItem("Priority: All", "")
         self.cmb_priority_filter.addItem("Priority: Low", "low")
         self.cmb_priority_filter.addItem("Priority: Medium", "medium")
@@ -774,14 +761,50 @@ class KanbanApp(QWidget):
         self.cmb_due_filter.addItem("Due: Today", "today")
         self.cmb_due_filter.addItem("Due: Upcoming", "upcoming")
         self.cmb_due_filter.addItem("Due: None", "none")
+        self._initFilterMenu()
+        self._initWorkspaceStatus()
         self._populateToolbarRows(compact=False)
         self.btn_retry_save.setVisible(False)
         self.btn_retry_save.setText("")
-        self.btn_retry_save.setProperty("appIconName", "refresh")
         self.btn_retry_save.setToolTip("Retry failed save")
         self.btn_retry_save.setCursor(Qt.PointingHandCursor)
         self.main_layout.addWidget(self.menu_row_host)
         self.main_layout.addWidget(self.toolbar_row_host)
+
+    def _initFilterMenu(self):
+        self._filter_menu_sections = []
+        for label, combo in (("Priority", self.cmb_priority_filter), ("Due date", self.cmb_due_filter)):
+            menu = self.filters_menu.addMenu(label)
+            group = QActionGroup(menu)
+            group.setExclusive(True)
+            options = []
+            for index in range(combo.count()):
+                action = menu.addAction(combo.itemText(index))
+                action.setCheckable(True)
+                group.addAction(action)
+                action.triggered.connect(lambda _checked, combo=combo, index=index: combo.setCurrentIndex(index))
+                options.append(action)
+            self._filter_menu_sections.append((menu, combo, options))
+        self.filters_menu.aboutToShow.connect(self._syncFilterMenu)
+
+    def _syncFilterMenu(self):
+        for menu, combo, options in self._filter_menu_sections:
+            options[combo.currentIndex()].setChecked(True)
+            prefix = "Priority" if combo is self.cmb_priority_filter else "Due date"
+            choice = combo.currentText()
+            menu.setTitle(choice if ":" in choice else f"{prefix}: {choice}")
+
+    def _initWorkspaceStatus(self):
+        self.status_host = ToolbarSurface(self)
+        self.status_host.setObjectName("kanban-status-row")
+        self.status_host.setAttribute(Qt.WA_StyledBackground, True)
+        self.status_layout = QHBoxLayout(self.status_host)
+        self.status_layout.setContentsMargins(10, 1, 10, 1)
+        self.status_layout.setSpacing(7)
+        self.status_category = QLabel(self.category_name, self.status_host)
+        self.status_category.setToolTip(self.category_name)
+        self.status_category.setMinimumWidth(0)
+        self.status_category.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
 
     @staticmethod
     def _clearToolbarLayout(layout):
@@ -790,31 +813,23 @@ class KanbanApp(QWidget):
 
     def _populateToolbarRows(self, compact):
         self._clearToolbarLayout(self.layout_top_btns)
-        self._clearToolbarLayout(self.layout_top_secondary)
-        primary_widgets = (
-            self.input_search,
-            self.btn_add_board_toolbar,
-            self.toolbar_more,
-        )
-        secondary_widgets = (
-            self.cmb_priority_filter,
-            self.cmb_due_filter,
-            self.lbl_save_status,
-            self.btn_retry_save,
-            self.lbl_backup_status,
-            self.undo_banner,
-        )
-        for index, widget in enumerate(primary_widgets):
-            self.layout_top_btns.addWidget(widget, 1 if index == 0 else 0)
-        if compact:
-            for index, widget in enumerate(secondary_widgets):
-                self.layout_top_secondary.addWidget(widget, 1 if index < 2 else 0)
-            self.layout_top_secondary.setSpacing(6)
-        else:
-            for widget in secondary_widgets:
-                self.layout_top_btns.addWidget(widget)
-            self.layout_top_secondary.setSpacing(0)
-        self.toolbar_secondary_host.setVisible(bool(compact))
+        self._clearToolbarLayout(self.status_layout)
+        self.layout_top_btns.addWidget(self.category_picker)
+        self.layout_top_btns.addWidget(self.btn_add_board_toolbar)
+        self.layout_top_btns.addWidget(self.jump_board_button)
+        self.layout_top_btns.addWidget(self.input_search, 1)
+        for combo in (self.cmb_priority_filter, self.cmb_due_filter):
+            self.layout_top_btns.addWidget(combo)
+            combo.setVisible(not compact)
+        self.layout_top_btns.addWidget(self.filters_button)
+        self.filters_button.setVisible(compact)
+        self.layout_top_btns.addWidget(self.clear_filters_button)
+        self.layout_top_btns.addWidget(self.toolbar_more)
+
+        self.status_layout.addWidget(self.status_category, 1)
+        for widget in (self.undo_banner, self.lbl_save_status, self.btn_retry_save, self.lbl_backup_status):
+            self.status_layout.addWidget(widget)
+        self.status_host.show()
 
     def isCompactLayout(self):
         return self._compact_layout
@@ -826,13 +841,11 @@ class KanbanApp(QWidget):
         self._compact_layout = compact
         self._populateToolbarRows(compact)
         self._applyResponsiveStatusText()
-        boards = getattr(getattr(self, "bui_man", None), "boards", [])
-        for board in boards:
-            if hasattr(board, "setCompactLayout"):
-                board.setCompactLayout(compact)
+        self.refreshWorkspaceState()
         self.updateGeometry()
 
     def initButtonsHandlers(self):
+        self.action_jump_to_board.triggered.connect(self.openBoardPicker)
         self.action_add_board.triggered.connect(self.addBoard)
         self.action_save_all.triggered.connect(self.saveAll)
         self.action_import_data.triggered.connect(self.importCategoryData)
@@ -870,8 +883,6 @@ class KanbanApp(QWidget):
         for preset_name, action in self.style_preset_actions.items():
             action.triggered.connect(lambda _checked=False, name=preset_name: self.app.setStylePreset(name))
         self.btn_add_board_toolbar.clicked.connect(self.addBoard)
-        self.btn_expand_all_toolbar.clicked.connect(self.expandAllBoards)
-        self.btn_collapse_all_toolbar.clicked.connect(self.collapseAllBoards)
         self.btn_retry_save.clicked.connect(self.retrySave)
         self.input_search.textChanged.connect(self.scheduleSearchFilter)
         self.cmb_priority_filter.currentIndexChanged.connect(lambda _=0: self.applyPendingSearchFilter())
@@ -901,6 +912,9 @@ class KanbanApp(QWidget):
         self.scroll_layout.setAlignment(Qt.AlignTop)
         self.scroll_area.setWidget(self.scroll_content)
         self.main_layout.addWidget(self.scroll_area)
+        bar = self.scroll_area.verticalScrollBar()
+        bar.valueChanged.connect(self.refreshBoardContext)
+        bar.rangeChanged.connect(self.refreshBoardContext)
 
     def initUi(self):
         self.main_layout = QVBoxLayout()
@@ -909,8 +923,106 @@ class KanbanApp(QWidget):
         self.initButtonsUi()
         self.initProgressBar()
         self.initScrollSpace()
+        self.workspace_state = QWidget(self)
+        state_layout = QVBoxLayout(self.workspace_state)
+        state_layout.setContentsMargins(24, 18, 24, 18)
+        self.workspace_state_title = QLabel(self.workspace_state)
+        self.workspace_state_title.setWordWrap(True)
+        state_layout.addWidget(self.workspace_state_title)
+        self.workspace_state_action = QPushButton(self.workspace_state)
+        self.workspace_state_action.clicked.connect(lambda: self.addBoard())
+        state_layout.addWidget(self.workspace_state_action, alignment=Qt.AlignLeft)
+        state_layout.addStretch()
+        self.main_layout.addWidget(self.workspace_state, 1)
+        self.workspace_state.hide()
+        self.main_layout.addWidget(self.status_host)
         self.setLayout(self.main_layout)
         self.setStyleSheet(getPanelContainerStyle())
+
+    def clearWorkspaceFilters(self):
+        for widget in (self.input_search, self.cmb_priority_filter, self.cmb_due_filter):
+            blocker = QSignalBlocker(widget)
+            if widget is self.input_search:
+                widget.clear()
+            else:
+                widget.setCurrentIndex(0)
+            del blocker
+        self.applySearchFilter("")
+        self.input_search.setFocus()
+
+    def refreshWorkspaceState(self):
+        """Render workspace feedback from the existing filter and load states."""
+        if self._is_shutting_down or not hasattr(self, "bui_man"):
+            return
+        search = bool(self._applied_search_query)
+        filters = bool(self.cmb_priority_filter.currentData() or self.cmb_due_filter.currentData())
+        active = search or filters
+        if search and filters:
+            reset_label = "Clear all"
+        else:
+            reset_label = "Clear search" if search else "Clear filters"
+        self.clear_filters_button.setText(reset_label)
+        self.clear_filters_button.setAccessibleName(reset_label)
+        self.clear_filters_button.setVisible(active)
+        selections = [
+            combo.currentText().split(": ", 1)[-1]
+            for combo in (self.cmb_priority_filter, self.cmb_due_filter)
+            if combo.currentData()
+        ]
+        self.filters_button.setText(" · ".join(["Filters", *selections]))
+        visible_count = 0
+        for board in self.bui_man.boards:
+            visible = not active or board.matchesWorkspaceFilters()
+            board.setVisible(visible)
+            visible_count += int(visible)
+        if self.keyboard_selected_board is not None and self.keyboard_selected_board.isHidden():
+            self.setKeyboardSelectedBoard(None)
+        show_state = visible_count == 0
+        self.workspace_state.setVisible(show_state)
+        self.scroll_area.setVisible(not show_state)
+        self.refreshBoardContext()
+        if not show_state:
+            return
+        if self._is_loading:
+            title, action = "Loading boards…", ""
+        elif not self.bui_man.boards and self.read_only_mode:
+            title, action = "This category is read-only", ""
+        elif not self.bui_man.boards:
+            title = "No boards in this category"
+            action = "" if self.read_only_mode else "New Board"
+        else:
+            title = (f"No matches for these filters in {self.category_name}"
+                     if filters else f"No matches in {self.category_name}")
+            action = ""
+        self.workspace_state_title.setText(title)
+        self.workspace_state_action.setText(action)
+        self.workspace_state_action.setVisible(bool(action))
+
+    def workspaceChromeWidgets(self):
+        return (self.menu_row_host, self.toolbar_row_host, self.status_host)
+
+    def mountWorkspaceChrome(self, window, header, footer):
+        """Transfer only widget placement. Actions and state stay in this panel."""
+        self.cancelHintOverlay()
+        self._chrome_host = window
+        for widget, slot in zip(self.workspaceChromeWidgets(), (header, header, footer)):
+            slot.addWidget(widget)
+            widget.show()
+        self.hint_overlay.setParent(window)
+        self.refreshBoardContext()
+
+    def unmountWorkspaceChrome(self):
+        self.cancelHintOverlay()
+        self._chrome_host = None
+        self.category_picker.hide()
+        self.hint_overlay.setParent(self)
+        menu, toolbar, footer = self.workspaceChromeWidgets()
+        self.main_layout.insertWidget(0, menu)
+        self.main_layout.insertWidget(1, toolbar)
+        self.main_layout.addWidget(footer)
+        menu.show()
+        toolbar.show()
+        footer.show()
 
     def initKeyboardNavigationUi(self):
         self.hint_overlay = VimHintOverlay(self, scale_provider=lambda: self.app.getMenuScale())
@@ -941,6 +1053,14 @@ class KanbanApp(QWidget):
         self.initButtonsHandlers()
 
     def eventFilter(self, watched, event):
+        if (event.type() == QEvent.FocusIn and isinstance(watched, QWidget)
+                and event.reason() in (Qt.TabFocusReason, Qt.BacktabFocusReason)
+                and self.scroll_area.isAncestorOf(watched)):
+            column = watched.parentWidget()
+            while column is not None and not isinstance(column, DroppableColumn):
+                column = column.parentWidget()
+            if column is not None:
+                self.revealColumnControl(column, watched)
         if self.handleKeyboardNavigationEvent(watched, event):
             return True
         if (
@@ -963,7 +1083,8 @@ class KanbanApp(QWidget):
     def resizeEvent(self, event):
         self.cancelHintOverlay()
         if self.hint_overlay is not None:
-            self.hint_overlay.setGeometry(self.rect())
+            self.hint_overlay.setGeometry(self.hint_overlay.parentWidget().rect())
+        self.refreshBoardContext()
         return super().resizeEvent(event)
 
     def eventBelongsToPanel(self, watched):
@@ -976,7 +1097,12 @@ class KanbanApp(QWidget):
             widget is self.hint_overlay or self.hint_overlay.isAncestorOf(widget)
         ):
             return True
-        return self.isAncestorOf(widget)
+        if self.isAncestorOf(widget):
+            return True
+        return self._chrome_host is not None and any(
+            widget is chrome or chrome.isAncestorOf(widget)
+            for chrome in self.workspaceChromeWidgets()
+        )
 
     def handleKeyboardNavigationEvent(self, watched, event):
         if event.type() != QEvent.KeyPress:
@@ -989,6 +1115,8 @@ class KanbanApp(QWidget):
             return self.hint_overlay.handleKeyEvent(event)
         if not self.vim_navigation_enabled or not self.eventBelongsToPanel(watched):
             return False
+        if isinstance(watched, (QMenu, QMenuBar)) or QApplication.activePopupWidget() is not None:
+            return False
         if self.handleVimCardEditorEscape(event):
             return True
         return self.handleVimNavigationKeyEvent(event)
@@ -997,7 +1125,7 @@ class KanbanApp(QWidget):
         focus_widget = QApplication.focusWidget()
         if focus_widget is None:
             return False
-        if not (focus_widget is self or self.isAncestorOf(focus_widget)):
+        if not self.eventBelongsToPanel(focus_widget):
             return False
         return isinstance(focus_widget, (QLineEdit, QTextEdit, QPlainTextEdit, QComboBox, QDateEdit))
 
@@ -1319,26 +1447,11 @@ class KanbanApp(QWidget):
             sort_mode=self.board_sort_mode,
             selected_column_name=self.board_sort_selected_column,
         )
-        manual_mode = self.board_sort_mode == BOARD_SORT_MODE_MANUAL
-        disabled_reason = "Board order is controlled by the active sort mode."
-        manual_move_state = {}
-        if manual_mode:
-            for pinned in (True, False):
-                group = [board for board in ordered if bool(getattr(board, "pinned", False)) == pinned]
-                last_index = len(group) - 1
-                for index, board in enumerate(group):
-                    manual_move_state[board] = (index > 0, index < last_index)
         for board in ordered:
             if hasattr(board, "title_bar") and board.title_bar:
-                can_move_up, can_move_down = manual_move_state.get(board, (False, False))
                 board.title_bar.setPinnedState(getattr(board, "pinned", False))
-                board.title_bar.setManualOrderingState(
-                    manual_mode,
-                    can_move_up=can_move_up,
-                    can_move_down=can_move_down,
-                    reason=disabled_reason,
-                )
         self.refreshBoardVisibilityToggle()
+        self.refreshBoardContext()
     
     def collapseAllBoards(self):
         self.noteUserInteraction("board visibility")
@@ -1408,6 +1521,77 @@ class KanbanApp(QWidget):
             if rect.intersects(viewport_rect):
                 return board
         return boards[0]
+
+    def refreshBoardContext(self, *_):
+        """Present the current board when its header has scrolled out of view."""
+        if not hasattr(self, "bui_man") or self._is_shutting_down:
+            return
+        board = self.topVisibleBoard()
+        label = "Jump to board"
+        if board is not None:
+            top = board.title_bar.mapTo(self.scroll_content, QPoint()).y()
+            if top + board.title_bar.height() <= self.scroll_area.verticalScrollBar().value():
+                label = board.title
+        button = self.jump_board_button
+        text = button.fontMetrics().elidedText(label, Qt.ElideRight, max(1, button.width() - 36))
+        button.setText(text.replace("&", "&&") + " ▾")
+        button.setToolTip(self._tooltipWithShortcut(label, self.action_jump_to_board))
+        available = board is not None and self.scroll_area.isVisible()
+        button.setEnabled(available)
+        self.action_jump_to_board.setEnabled(available)
+
+    def openBoardPicker(self):
+        from .dialogs import BoardPicker
+
+        entries = [(board.board_id, board.title) for board in self.keyboardNavigableBoards()]
+        if not entries:
+            return
+        self.cancelHintOverlay()
+        self.noteUserInteraction("jump to board")
+        opener = QApplication.focusWidget()
+        dialog = BoardPicker(entries, self.app.getMenuScale(), self.window())
+        accepted = dialog.exec_() == QDialog.Accepted
+        board_id = dialog.board_id
+        dialog.deleteLater()
+        QApplication.setActiveWindow(self.window())
+        if accepted and self.jumpToBoard(board_id):
+            return
+        if opener and not sip.isdeleted(opener) and opener.isVisible():
+            opener.setFocus(Qt.ShortcutFocusReason)
+        else:
+            self.jump_board_button.setFocus(Qt.ShortcutFocusReason)
+
+    def jumpToBoard(self, board_id):
+        """Focus the selected board's header and only scroll the vertical stack."""
+        board = self.getBoardById(board_id)
+        if board is None or not board.isVisible():
+            return False
+        self.setKeyboardSelectedBoard(board)
+        button = board.title_bar.btn_toggle_visibility
+        button.setFocus(Qt.ShortcutFocusReason)
+        top = board.title_bar.mapTo(self.scroll_content, QPoint()).y()
+        self.scroll_area.verticalScrollBar().setValue(top - self.scroll_layout.contentsMargins().top())
+        self.refreshBoardContext()
+        return True
+
+    def setCategoryPickerVisible(self, visible):
+        button = self.category_picker
+        text = button.fontMetrics().elidedText(self.category_name, Qt.ElideRight, max(1, button.width() - 28))
+        button.setText(text.replace("&", "&&"))
+        button.setToolTip(self.category_name)
+        button.setVisible(visible)
+
+    def _populateCategoryPicker(self):
+        menu = self.category_picker.menu()
+        menu.clear()
+        window = self._chrome_host
+        if window is None:
+            return
+        for category in window.btns_category.folders:
+            action = menu.addAction(category)
+            action.setCheckable(True)
+            action.setChecked(category == self.category_name)
+            action.triggered.connect(lambda _, name=category: window.btns_category.selectFolder(name))
 
     def currentKeyboardBoard(self):
         boards = self.keyboardNavigableBoards()
@@ -1484,6 +1668,7 @@ class KanbanApp(QWidget):
         return True
 
     def refreshBoardVisibilityToggle(self):
+        self.refreshWorkspaceState()
         expanded = self.allBoardsExpanded()
         has_boards = bool(getattr(self.bui_man, "boards", []))
         if hasattr(self, "action_expand_all_boards"):
@@ -1494,16 +1679,6 @@ class KanbanApp(QWidget):
             self.action_expand_selected_board.setEnabled(has_boards)
         if hasattr(self, "action_collapse_selected_board"):
             self.action_collapse_selected_board.setEnabled(has_boards)
-        if hasattr(self, "btn_expand_all_toolbar"):
-            self.btn_expand_all_toolbar.setEnabled(has_boards and not expanded)
-        if hasattr(self, "btn_collapse_all_toolbar"):
-            self.btn_collapse_all_toolbar.setEnabled(has_boards and expanded)
-
-    def toggleAllBoardsFromToolbar(self):
-        if self.allBoardsExpanded():
-            self.collapseAllBoards()
-        else:
-            self.expandAllBoards()
             
     def addBoard(
         self,
@@ -1523,13 +1698,20 @@ class KanbanApp(QWidget):
             if column_data is None and not lazy_hydration:
                 column_data = payload.get("columns", [])
             board_id = board_id or payload.get("board_id")
+            payload["board_id"] = board_id
+        if board_id and self.getBoardById(board_id) is not None:
+            self.log.error(f"Board ID is already in use: {board_id}")
+            return None
         creating_new_board = board_payload is None and column_data is None
         if creating_new_board and not self.ensureWritable("board creation"):
             return
         if not self._is_loading:
             self.noteUserInteraction("board add")
         if not title:
-            title = f"New Board {getRandomNumberAsString()}"
+            number = 1
+            while not self.bui_man.isTitleAvailable(f"New Board {number}"):
+                number += 1
+            title = f"New Board {number}"
         
         if not self.bui_man.isTitleAvailable(title):
             self.log.error(f"{title} Boards Names are Conflicting.")
@@ -1553,8 +1735,6 @@ class KanbanApp(QWidget):
             start_collapsed=start_collapsed,
         )
         self.bui_man.addBoard(board)
-        if hasattr(board, "setCompactLayout"):
-            board.setCompactLayout(self._compact_layout)
         if hasattr(board, "applyReadOnlyState"):
             board.applyReadOnlyState(self.read_only_mode)
         board.setShowArchived(self.action_show_archived.isChecked())
@@ -1566,11 +1746,31 @@ class KanbanApp(QWidget):
             )
         else:
             board.setSearchQuery(self.input_search.text())
+        if creating_new_board:
+            # An empty board cannot match active card filters.
+            if self.input_search.text() or self.cmb_priority_filter.currentData() or self.cmb_due_filter.currentData():
+                self.clearWorkspaceFilters()
+                self.applyPendingSearchFilter()
         if (creating_new_board or mark_dirty) and not self.read_only_mode:
             board.markDirty()
         if not self._is_loading:
             self.scheduleBoardOrderingRefresh(delay_ms=0)
             self.refreshBoardVisibilityToggle()
+
+        if creating_new_board:
+            self._focusNewBoardTitle(board)
+        return board
+
+    def _focusNewBoardTitle(self, board):
+        """Reveal the new board and select its generated title for renaming."""
+        if sip.isdeleted(self) or sip.isdeleted(board) or not board.isVisible():
+            return
+        self.jumpToBoard(board.board_id)
+        title = board.title_bar.title_edit
+        editor = title.getEditor()
+        title.setCurrentWidget(editor)
+        editor.setFocus(Qt.OtherFocusReason)
+        editor.selectAll()
 
     def addLoadedBoards(self, generation, loaded_dicts=None):
         if loaded_dicts is None:
@@ -1766,6 +1966,15 @@ class KanbanApp(QWidget):
             self._hydrating_board_id = ""
         if completed:
             self.refreshBoardVisibilityToggle()
+            if board.isHydrated() and self._pending_add_board_id == board.board_id:
+                column_id = self._pending_add_column_id
+                self._pending_add_board_id = None
+                self._pending_add_column_id = None
+                columns = board.getColumnsWidgets()
+                column = next((item for item in columns if item.column_id == column_id), None)
+                empty_board = not column_id and not columns
+                if self.isVisible() and (column is not None or empty_board):
+                    self._openNewCard(board, column)
         next_delay_ms = slice_delay_ms
         if completed and (self._hydration_explicit_queue or self._nextLoadingHydrationBoard() is not None):
             next_delay_ms = 0
@@ -1797,6 +2006,7 @@ class KanbanApp(QWidget):
             return
         self._is_loading = False
         self.setProgressComplete()
+        self.refreshWorkspaceState()
         self.startIdleBoardHydration()
         self.log.info("LoadedAllBoardsData.")
         self.boardLoadCompleted.emit()
@@ -1807,28 +2017,22 @@ class KanbanApp(QWidget):
     def applyMenuScale(self, scale):
         scale = clampMenuScale(scale)
         self.setStyleSheet(getPanelContainerStyle())
+        self._populateToolbarRows(self._compact_layout)
         metrics = getMenuMetrics(scale)
-        self.menu_row_layout.setSpacing(max(6, int(round(8 * scale))))
+        inset = max(8, round(10 * scale))
+        self.menu_row_layout.setContentsMargins(inset, 2, inset, 0)
+        self.scroll_layout.setContentsMargins(10, 4, 10, 8)
+        # Board layouts already contribute five pixels below each board.
+        self.scroll_layout.setSpacing(round(14 * scale) - 5)
+        self.main_layout.setSpacing(4)
+        self.menu_row_layout.setSpacing(round(4 * scale))
         self.layout_top_btns.setSpacing(max(6, int(round(8 * scale))))
-        self.layout_top_secondary.setSpacing(max(6, int(round(8 * scale))))
-        self.toolbar_rows_layout.setContentsMargins(
-            max(8, int(round(10 * scale))),
-            max(6, int(round(8 * scale))),
-            max(8, int(round(10 * scale))),
-            max(6, int(round(8 * scale))),
-        )
+        self.toolbar_rows_layout.setContentsMargins(inset, 2, inset, 2)
         self.toolbar_rows_layout.setSpacing(max(4, int(round(6 * scale))))
         self.menu_row_host.setStyleSheet(getMenuStripContainerStyle(scale))
         self.toolbar_row_host.setStyleSheet(getMenuStripContainerStyle(scale))
-        for menu_button in (
-            self.btn_file_menu,
-            self.btn_category_menu,
-            self.btn_view_menu,
-            self.btn_style_menu,
-            self.btn_help_menu,
-        ):
-            menu_button.setStyleSheet(getMenuStripButtonStyle(scale))
-            menu_button.setMinimumHeight(max(28, metrics["toolbar_height"]))
+        self.menu_bar.setStyleSheet(getMenuBarStyle(scale))
+        self.menu_bar.setMinimumHeight(max(28, metrics["toolbar_height"]))
         for menu in (
             self.file_menu,
             self.category_menu,
@@ -1844,21 +2048,37 @@ class KanbanApp(QWidget):
             menu.setStyleSheet(getPopupMenuStyle(scale))
         icon_size = max(12, int(round(14 * scale)))
         icon_button_size = max(26, metrics["toolbar_height"])
-        for button in (
-            self.btn_add_board_toolbar,
-            self.toolbar_more,
-            self.btn_retry_save,
-        ):
-            emphasized = button is self.btn_add_board_toolbar
-            button.setStyleSheet(getIconToolbarButtonStyle(scale, emphasized=emphasized))
-            button.setFixedSize(icon_button_size, icon_button_size)
-            applyIcon(
-                button,
-                button.property("appIconName"),
-                icon_size,
-                color=getIconTint(role="primary" if emphasized else "default", emphasized=emphasized),
-            )
+        self.btn_retry_save.setStyleSheet(getIconToolbarButtonStyle(scale))
+        self.btn_retry_save.setFixedSize(icon_button_size, icon_button_size)
+        applyIcon(self.btn_retry_save, "refresh", icon_size, color=getIconTint())
+        self.btn_add_board_toolbar.setFixedHeight(icon_button_size)
+        applyIcon(self.btn_add_board_toolbar, "add", icon_size,
+                  color=getIconTint(role="primary", emphasized=True))
+        self.toolbar_more.setFixedHeight(icon_button_size)
         self.layout_top_btns.setSpacing(max(6, int(round(8 * scale))))
+        self.status_host.setStyleSheet(getMenuStripContainerStyle(scale))
+        self.status_host.setMinimumHeight(24)
+        action_style = getTopToolbarButtonStyle(scale)
+        tool_style = action_style.replace("QPushButton", "QToolButton")
+        self.workspace_state_title.setStyleSheet(
+            f"color: {UI_COLORS['text_primary']}; font-size: {metrics['board_title_font']}px;"
+        )
+        for button in (self.clear_filters_button, self.workspace_state_action):
+            button.setStyleSheet(action_style)
+        self.filters_button.setStyleSheet(tool_style)
+        self.filters_menu.setStyleSheet(getPopupMenuStyle(scale))
+        self.toolbar_more.menu().setStyleSheet(getPopupMenuStyle(scale))
+        self.btn_add_board_toolbar.setStyleSheet(action_style)
+        self.jump_board_button.setStyleSheet(action_style)
+        self.jump_board_button.setFixedHeight(icon_button_size)
+        self.jump_board_button.setFixedWidth(round(150 * scale))
+        self.category_picker.setStyleSheet(tool_style)
+        self.category_picker.setFixedHeight(icon_button_size)
+        self.category_picker.setFixedWidth(round(118 * scale))
+        self.category_picker.menu().setStyleSheet(getPopupMenuStyle(scale))
+        self.setCategoryPickerVisible(not self.category_picker.isHidden())
+        self.refreshBoardContext()
+        self.toolbar_more.setStyleSheet(tool_style)
         self.input_search.setStyleSheet(getToolbarInputStyle(scale))
         self.cmb_priority_filter.setStyleSheet(getTaskEditorInputStyle(scale))
         self.cmb_due_filter.setStyleSheet(getTaskEditorInputStyle(scale))
@@ -1945,6 +2165,7 @@ class KanbanApp(QWidget):
                 interactive=True,
                 tooltip="Click for lock details and force-unlock options.",
             )
+        self.refreshWorkspaceState()
 
     def ensureWritable(self, action_name="write"):
         if self.read_only_mode:
@@ -2013,9 +2234,13 @@ class KanbanApp(QWidget):
     def collectHintTargets(self):
         self.prepareHintTargetGeometry()
         targets = []
-        panel_rect = self.rect()
+        panel_rect = self.hint_overlay.parentWidget().rect()
         seen = set()
-        for widget in self.findChildren(QWidget):
+        candidates = self.findChildren(QWidget)
+        if self._chrome_host is not None:
+            for chrome in self.workspaceChromeWidgets():
+                candidates.extend(chrome.findChildren(QWidget))
+        for widget in candidates:
             target_widget = self.resolveHintTargetWidget(widget)
             if target_widget is None or id(target_widget) in seen:
                 continue
@@ -2026,6 +2251,11 @@ class KanbanApp(QWidget):
             if rect.isNull() or not rect.intersects(panel_rect):
                 continue
             targets.append({"widget": target_widget, "rect": rect.intersected(panel_rect)})
+        if self.menu_bar.isVisible():
+            for action in self.menu_bar.actions():
+                rect = self.hintTargetRect(self.menu_bar, self.menu_bar.actionGeometry(action))
+                if action.isEnabled() and not rect.isEmpty():
+                    targets.append({"widget": action, "rect": rect})
         targets.sort(key=lambda item: (item["rect"].top(), item["rect"].left()))
         return targets
 
@@ -2077,7 +2307,7 @@ class KanbanApp(QWidget):
             return False
         if widget.rect().isEmpty():
             return False
-        if isinstance(widget, (QMenu, QProgressBar, QScrollArea, QSplitter)):
+        if isinstance(widget, (QMenu, QMenuBar, QProgressBar, QScrollArea, QSplitter)):
             return False
         if isinstance(widget, (QAbstractButton, QComboBox, QLineEdit, QTextEdit, QPlainTextEdit, QDateEdit)):
             return True
@@ -2097,17 +2327,18 @@ class KanbanApp(QWidget):
             Qt.WheelFocus,
         }
 
-    def hintTargetRect(self, widget):
-        local_rect = widget.rect()
+    def hintTargetRect(self, widget, local_rect=None):
+        local_rect = widget.rect() if local_rect is None else local_rect.intersected(widget.rect())
         if local_rect.isEmpty():
             return QRect()
-        rect = QRect(widget.mapTo(self, local_rect.topLeft()), local_rect.size())
-        rect = rect.intersected(self.rect())
+        root = self.hint_overlay.parentWidget()
+        rect = QRect(widget.mapTo(root, local_rect.topLeft()), local_rect.size())
+        rect = rect.intersected(root.rect())
         ancestor = widget.parentWidget()
-        while ancestor is not None and ancestor is not self:
+        while ancestor is not None and ancestor is not root:
             if not ancestor.isVisible() or ancestor.rect().isEmpty():
                 return QRect()
-            ancestor_rect = QRect(ancestor.mapTo(self, QPoint(0, 0)), ancestor.size())
+            ancestor_rect = QRect(ancestor.mapTo(root, QPoint(0, 0)), ancestor.size())
             rect = rect.intersected(ancestor_rect)
             if rect.isEmpty():
                 return QRect()
@@ -2140,6 +2371,12 @@ class KanbanApp(QWidget):
         QTimer.singleShot(0, lambda: QTimer.singleShot(0, applyFocus))
 
     def activateHintTarget(self, widget):
+        if isinstance(widget, QAction):
+            if widget not in self.menu_bar.actions() or not self.menu_bar.isVisible():
+                return False
+            self.noteUserInteraction("vim hint")
+            self.menu_bar.setActiveAction(widget)
+            return True
         widget = self.resolveHintTargetWidget(widget)
         if widget is None:
             return False
@@ -2216,8 +2453,16 @@ class KanbanApp(QWidget):
         self.noteUserInteraction("filter")
         self.applySearchFilter(self._pending_search_query)
 
+    def refreshDueDates(self):
+        for board in self.bui_man.boards:
+            for column in board.getColumnsWidgets():
+                column.refreshDueDates()
+        self.applySearchFilter(self.input_search.text())
+
     def applySearchFilter(self, query):
+        self.status_category.setText(self.category_name)
         self._pending_search_query = query
+        self._applied_search_query = (query or "").strip()
         if hasattr(self, "search_timer") and self.search_timer.isActive():
             self.search_timer.stop()
         priority_filter = self.cmb_priority_filter.currentData() if hasattr(self, "cmb_priority_filter") else ""
@@ -2227,6 +2472,7 @@ class KanbanApp(QWidget):
                 board.setSearchFilters(query, priority_filter=priority_filter, due_filter=due_filter)
             else:
                 board.setSearchQuery(query)
+        self.refreshWorkspaceState()
 
     def toggleArchivedTasks(self, checked):
         self.noteUserInteraction("filter")
@@ -2247,16 +2493,35 @@ class KanbanApp(QWidget):
         if len(self.undo_stack) > self.undo_stack_limit:
             self.undo_stack = self.undo_stack[-self.undo_stack_limit:]
 
-    def registerDeletedTaskUndo(self, board_id, column_title, task_data, task_index):
+    def registerDeletedTaskUndo(self, board_id, column_id, task_data, task_index):
+        """Keep the task and its original location for this session's Undo."""
         self.undo_stack.append({
             "board_id": str(board_id).strip(),
-            "column_title": str(column_title).strip(),
+            "column_id": str(column_id).strip(),
             "task_data": normalizeTaskData(task_data),
             "task_index": max(0, int(task_index)),
             "timestamp": time.time(),
         })
         self._pruneUndoStack()
         self.showUndoBanner("Card deleted")
+
+    def registerCardMoveUndo(self, board, source, target, task_id, original_index):
+        """Record a move by stable IDs so column renames keep Undo usable."""
+        self.undo_stack.append({
+            "board_id": board.board_id,
+            "column_id": source.column_id,
+            "target_id": target.column_id,
+            "task_id": task_id,
+            "task_index": original_index,
+        })
+        self._pruneUndoStack()
+        self.showUndoBanner("Card moved")
+
+    def registerChecklistUndo(self, board, task_id, before, after):
+        self.undo_stack.append({"board_id": board.board_id, "task_id": task_id,
+                                "checklist_before": before, "checklist_after": after})
+        self._pruneUndoStack()
+        self.showUndoBanner("Checklist updated")
 
     def showUndoBanner(self, text):
         self.undo_banner_label.setText(text)
@@ -2276,30 +2541,57 @@ class KanbanApp(QWidget):
         self.undoLastDeletedTask()
 
     def undoLastDeletedTask(self):
+        """Restore the latest deleted card and keep its entry if blocked."""
         if not self.undo_stack:
             self.hideUndoBanner()
             return
-        undo_entry = self.undo_stack.pop()
+        if not self.ensureWritable("card restoration"):
+            self.showUndoBanner("Workspace is read-only. Unlock it and retry Undo.")
+            return
+        undo_entry = self.undo_stack[-1]
         board = self.getBoardById(undo_entry["board_id"])
         if board is None:
-            self.log.warning(f"Undo skipped: board not found for {undo_entry['board_id']}")
-            if not self.undo_stack:
-                self.hideUndoBanner()
+            self.showUndoBanner("Original board is unavailable. Undo is still pending.")
             return
-        column = board.getColumnByTitle(undo_entry["column_title"]) if hasattr(board, "getColumnByTitle") else None
+        if "checklist_before" in undo_entry:
+            card = next((item for column in board.getColumnsWidgets()
+                         for item in column.getTasksWidgets()
+                         if item.getData()["task_id"] == undo_entry["task_id"]), None)
+            restore = getattr(card, "applyViewerChecklistText", None)
+            if restore is None or not restore(undo_entry["checklist_after"], undo_entry["checklist_before"]):
+                self.showUndoBanner("Could not undo because the card changed or is being edited.")
+                return
+            self.undo_stack.pop()
+            self.hideUndoBanner()
+            return
+        column = next(
+            (column for column in board.getColumnsWidgets() if column.column_id == undo_entry["column_id"]),
+            None,
+        )
         if column is None:
-            self.log.warning(f"Undo skipped: column not found for {undo_entry['column_title']}")
-            if not self.undo_stack:
-                self.hideUndoBanner()
+            self.showUndoBanner("Original column is unavailable. Undo is still pending.")
             return
-        column.insertTaskAt(
+        if "target_id" in undo_entry:
+            target = next((item for item in board.getColumnsWidgets()
+                           if item.column_id == undo_entry["target_id"]), None)
+            card = next((item for item in target.getTasksWidgets()
+                         if item.getData()["task_id"] == undo_entry["task_id"]), None) if target else None
+            if card is None or not column.moveCardHere(card, undo_entry["task_index"], record_undo=False):
+                self.showUndoBanner("Could not undo the move. The card or column may have changed.")
+                return
+            self.undo_stack.pop()
+            self.hideUndoBanner()
+            return
+        restored = column.insertTaskAt(
             undo_entry["task_data"],
             index=undo_entry["task_index"],
             emit_signal=True,
         )
-        board.scheduleDerivedStateRefresh(delay_ms=0)
+        if restored is None:
+            self.showUndoBanner("Could not restore the card. Retry Undo.")
+            return
+        self.undo_stack.pop()
         board._scheduleLayoutRefresh()
-        board.markDirty()
         self.applySearchFilter(self.input_search.text())
         self.hideUndoBanner()
     #
@@ -2480,9 +2772,16 @@ class KanbanApp(QWidget):
         color = UI_COLORS["danger"] if failed else UI_COLORS["text_secondary"]
         decoration = "underline" if interactive else "none"
         self.lbl_save_status.setInteractive(interactive)
-        self.lbl_save_status.setStyleSheet(
-            f"color: {color}; font-size: {max(10, getMenuMetrics(self.app.getMenuScale())['toolbar_font'] - 1)}px; font-weight: 600; padding: 0px 6px; text-decoration: {decoration};"
-        )
+        font_size = getMenuMetrics(self.app.getMenuScale())["toolbar_font"]
+        self.lbl_save_status.setStyleSheet(f"""
+            QLabel {{
+                color: {color}; font-size: {font_size}px; font-weight: 600;
+                padding: 0px 6px; text-decoration: {decoration};
+                {classicUiFontRule()}
+                border: 1px solid transparent;
+            }}
+            QLabel:focus {{ border-color: {UI_COLORS['input_focus']}; }}
+        """)
         self.btn_retry_save.setVisible(self._save_status_show_retry)
         self._applyResponsiveStatusText()
 
@@ -2531,14 +2830,33 @@ class KanbanApp(QWidget):
             text = "Backup failed"
             color = UI_COLORS["danger"]
         else:
-            text = "Backup pending"
+            text = "No backup yet"
             color = UI_COLORS["text_secondary"]
         self._backup_status_text = text
         self.lbl_backup_status.setToolTip(self._buildBackupTooltip(self._backup_status_snapshot))
+        self.lbl_backup_status.setAccessibleName(f"Backup actions. {text}")
         self.lbl_backup_status.setStyleSheet(
-            f"color: {color}; font-size: {max(10, getMenuMetrics(self.app.getMenuScale())['toolbar_font'] - 1)}px; font-weight: 600; padding: 0px 6px;"
+            f"QLabel {{ color: {color}; font-size: {getMenuMetrics(self.app.getMenuScale())['toolbar_font']}px;"
+            f"font-weight: 600; padding: 0px 6px; {classicUiFontRule()}"
+            f"border: 1px solid transparent; text-decoration: underline; }}"
+            f"QLabel:focus {{ border-color: {UI_COLORS['input_focus']}; }}"
         )
         self._applyResponsiveStatusText()
+
+    def showBackupActions(self):
+        """Offer workspace backup actions beside the latest backup status."""
+        window = self.window()
+        if not hasattr(window, "startBackgroundBackup"):
+            return
+        menu = QMenu(self.lbl_backup_status)
+        menu.setStyleSheet(getPopupMenuStyle(self.app.getMenuScale()))
+        menu.addAction("Back up now", lambda: window.startBackgroundBackup(reason="manual")).setEnabled(
+            not window._backupWorkerRunning()
+        )
+        menu.addAction("Open backup folder", window.openBackupFolder)
+        label = self.lbl_backup_status
+        menu.exec_(label.mapToGlobal(label.rect().bottomLeft()))
+        menu.deleteLater()
 
     def retrySave(self):
         self.setSaveStatus("Retrying save...")
@@ -2715,6 +3033,24 @@ class KanbanApp(QWidget):
         template_dir = self._templateDirectory()
         template_name = self._safeTemplateName(board.title)
         target = os.path.join(template_dir, f"{template_name}.json")
+        if os.path.exists(target):
+            dialog = QMessageBox(self.window())
+            dialog.setWindowTitle("Template already exists")
+            dialog.setTextFormat(Qt.PlainText)
+            dialog.setText(f'A template named "{template_name}" already exists.')
+            replace = dialog.addButton("Replace", QMessageBox.DestructiveRole)
+            save_new = dialog.addButton("Save as new", QMessageBox.AcceptRole)
+            dialog.addButton(QMessageBox.Cancel)
+            dialog.setDefaultButton(save_new)
+            applyMessageBoxTheme(dialog, scale=self.app.getMenuScale())
+            dialog.exec_()
+            if dialog.clickedButton() is save_new:
+                suffix = 2
+                while os.path.exists(target):
+                    target = os.path.join(template_dir, f"{template_name}_{suffix}.json")
+                    suffix += 1
+            elif dialog.clickedButton() is not replace:
+                return
         try:
             export_board(
                 board.getData(),
@@ -2767,6 +3103,9 @@ class KanbanApp(QWidget):
                 mark_dirty=True,
                 board_payload=payload,
             )
+        if not self.flushPendingSaves():
+            self.setSaveStatus("Template board added, but saving failed", failed=True, show_retry=True)
+            return
         self.setSaveStatus("Board created from template")
 
     def exportCategoryData(self):
@@ -2834,7 +3173,9 @@ class KanbanApp(QWidget):
                 mark_dirty=True,
                 board_payload=payload,
             )
-        self.saveAll()
+        if not self.flushPendingSaves():
+            self.setSaveStatus("Import added boards, but saving failed", failed=True, show_retry=True)
+            return
         self.setSaveStatus(f"Imported {len(result.boards)} board(s)")
         self.log.info(
             "Import success",
@@ -2850,30 +3191,98 @@ class KanbanApp(QWidget):
         self.input_search.setFocus()
         self.input_search.selectAll()
 
+    def showCardHiddenByFilters(self):
+        """Keep filter feedback separate from the category's save status."""
+        self.status_category.setText(f"{self.category_name} · Card hidden by filters")
+        if self.isVisible():
+            self.input_search.setFocus()
+
+    def revealColumnControl(self, column, control):
+        """Reveal a column control in the board and in the outer stack."""
+        board = column.getBoard()
+        if board is not None:
+            board.body_container.ensureWidgetVisible(control, 8, 0)
+            self.scroll_area.ensureWidgetVisible(control, 0, 12)
+
+    def revealCardEditor(self, card):
+        """Scroll to the editor after the card and board have laid out."""
+        def reveal():
+            if not sip.isdeleted(self) and self.isVisible() and not sip.isdeleted(card) and card.isVisible():
+                editor = card.getEditor()
+                if card.wgtMarkdownStackedWidget().isEditor():
+                    self.revealColumnControl(card.parent_column, editor)
+                    editor.setFocus()
+        QTimer.singleShot(0, reveal)
+
     def addCardToPrimaryColumn(self):
-        if not self.ensureWritable("card creation"):
-            return
-        self.noteUserInteraction("card add")
-        ordered_boards = self.bui_man.getDisplayOrderedBoards(
-            sort_mode=self.board_sort_mode,
-            selected_column_name=self.board_sort_selected_column,
-        )
-        visible_boards = [board for board in ordered_boards if board.isVisible()]
-        target_board = visible_boards[0] if visible_boards else (ordered_boards[0] if ordered_boards else None)
-        if target_board is None:
+        board, column = self._cardCreationTarget()
+        if board is None:
+            if not self.ensureWritable("card creation"):
+                return False
             self.addBoard()
-            return
-        if not target_board.isHydrated():
-            target_board.requestHydration(reason="card creation", explicit=True)
-            return
-        columns = target_board.getColumnsWidgets()
-        if not columns:
-            target_board.add_column(title="todo")
-            columns = target_board.getColumnsWidgets()
-        if columns:
-            columns[0].add_task("New Task")
-            target_board.markDirty()
-            target_board.scheduleDerivedStateRefresh(delay_ms=0)
+            return False
+        return self._requestCardCreation(board, column)
+
+    def addCardToColumn(self, column):
+        """Create a card in a selected column, waiting for board hydration if needed."""
+        board = column.getBoard() if column is not None else None
+        return self._requestCardCreation(board, column)
+
+    def _requestCardCreation(self, board, column):
+        if board is None or board not in self.bui_man.boards:
+            return False
+        self.noteUserInteraction("card add")
+        if board.isHydrated():
+            return self._openNewCard(board, column)
+        if not self.ensureWritable("card creation"):
+            return False
+
+        if column is not None:
+            column_id = column.column_id
+        else:
+            stored = board._storedColumnsData()
+            column_id = stored[0].get("column_id") if stored else None
+        if board.isHydrationLoading() or board.requestHydration(reason="card creation", explicit=True):
+            self._pending_add_board_id = board.board_id
+            self._pending_add_column_id = column_id
+            return True
+        return False
+
+    def _cardCreationTarget(self):
+        """Choose the focused column, focused board, Vim selection, or viewport."""
+        board = self.focusedBoard()
+        if board is not None:
+            widget = QApplication.focusWidget()
+            while widget is not board:
+                if isinstance(widget, DroppableColumn):
+                    return board, widget
+                widget = widget.parentWidget()
+            return board, None
+        if self.vim_navigation_enabled and self.keyboard_selected_board in self.keyboardNavigableBoards():
+            return self.keyboard_selected_board, None
+        board = self.topVisibleBoard()
+        if board is None:
+            # Preserve creation from an empty search result. The new editor
+            # stays visible under the filter until the user finishes editing.
+            boards = self.bui_man.getDisplayOrderedBoards(
+                sort_mode=self.board_sort_mode, selected_column_name=self.board_sort_selected_column,
+            )
+            board = boards[0] if boards else None
+        return board, None
+
+    def _openNewCard(self, board, column=None):
+        if board not in self.bui_man.boards:
+            return False
+        columns = board.getColumnsWidgets()
+        if column is None:
+            if not columns:
+                column = board.add_column(title="todo")
+                columns = board.getColumnsWidgets()
+            else:
+                column = columns[0]
+        if column not in columns:
+            return False
+        return bool(column.createCardForEditing())
     
     ## progress bars 
     def setProgressComplete(self):
@@ -2891,6 +3300,7 @@ class KanbanApp(QWidget):
         """
         self.resetProgressComplete()
         self._is_loading = True
+        self.refreshWorkspaceState()
         self._load_generation += 1
         generation = self._load_generation
         self._cancelPreviewPreparation(timeout_ms=0)
@@ -2997,6 +3407,7 @@ class KanbanApp(QWidget):
         if board is self.keyboard_selected_board:
             self.setKeyboardSelectedBoard(None)
         self.bui_man.removeBoard(board)
+        self.refreshBoardVisibilityToggle()
         self.saveAll()
         self.log.info(f"RemovedBoard: {board.title}")
 

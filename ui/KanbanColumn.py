@@ -1,7 +1,8 @@
+from PyQt5 import sip
 from PyQt5.QtWidgets import (
     QWidget, QToolButton, QPushButton, QFrame, QSizePolicy, QLabel, QMenu, QWidgetAction, QGridLayout
 )
-from PyQt5.QtCore import pyqtSignal, Qt, QPoint
+from PyQt5.QtCore import pyqtSignal, Qt
 
 from .KanbanTask import DraggableTask, TaskPreviewWidget
 from .const import *
@@ -15,38 +16,27 @@ from common.common import (
 )
 
 
-class ColumnAccentPicker(QPushButton):
+class ColumnAccentPicker(QMenu):
     colorSelected = pyqtSignal(str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self._color = ""
         self._scale = DEFAULT_MENU_SCALE
-        self.setCursor(Qt.PointingHandCursor)
-        self.setToolTip("Select column accent")
-        self.menu = QMenu(self)
-        self.clicked.connect(self.showPicker)
         self.applyMenuScale(self._scale)
 
     def applyMenuScale(self, scale):
         self._scale = clampMenuScale(scale)
-        size = max(16, int(round(17 * self._scale)))
-        self.setFixedSize(size, size)
-        self.setStyleSheet(getAccentPickerButtonStyle(self._color))
         self._rebuildMenu()
 
     def setColor(self, color):
         self._color = str(color or "").strip()
-        self.setStyleSheet(getAccentPickerButtonStyle(self._color))
         self._rebuildMenu()
 
-    def showPicker(self):
-        self.menu.popup(self.mapToGlobal(QPoint(0, self.height() + 2)))
-
     def _rebuildMenu(self):
-        self.menu.clear()
-        self.menu.setStyleSheet(getPopupMenuStyle(self._scale))
-        host = QWidget(self.menu)
+        self.clear()
+        self.setStyleSheet(getPopupMenuStyle(self._scale))
+        host = QWidget(self)
         layout = QGridLayout()
         layout.setContentsMargins(8, 8, 8, 8)
         layout.setHorizontalSpacing(6)
@@ -62,12 +52,12 @@ class ColumnAccentPicker(QPushButton):
             swatch.setStyleSheet(getAccentSwatchStyle(color, selected=str(color or "").strip() == self._color))
             swatch.clicked.connect(lambda _=False, value=color: self._selectColor(value))
             layout.addWidget(swatch, index // max_columns, index % max_columns)
-        action = QWidgetAction(self.menu)
+        action = QWidgetAction(self)
         action.setDefaultWidget(host)
-        self.menu.addAction(action)
+        self.addAction(action)
 
     def _selectColor(self, color):
-        self.menu.close()
+        self.close()
         self.colorSelected.emit(str(color or "").strip())
 
 
@@ -80,18 +70,15 @@ class KanbanColumnMenuBar(QWidget):
     # raise signal on CRUD
     needsSaving = pyqtSignal()
     accentChanged = pyqtSignal(str)
-    def __init__(self, parent, title = None, disable_add_task=False):
+    def __init__(self, parent, title = None):
         """ 
         parent = DroppableColumn
         CRUD Actions sends a NeedsSaving signal.
-        disable_add_task -> set: does not add +Task button to specific column.
-        
         """
         super().__init__(parent)
         setWidgetName(self, NAME_COLUMNMENUBAR)
         self.setAttribute(Qt.WA_StyledBackground, True)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        self.disable_add_task = disable_add_task
         self.title            = title
         self._current_scale   = DEFAULT_MENU_SCALE
         self._accent_color    = ""
@@ -109,11 +96,9 @@ class KanbanColumnMenuBar(QWidget):
         self.title_label.getViewer().setToolTip("Double-click to rename this column.")
         self.title_label.getEditor().setToolTip("Rename column. Press Enter or click away to save.")
         self.accent_picker = ColumnAccentPicker(self)
-        self.delete_button = QPushButton("Delete", self)
-        self.delete_button.setProperty("actionRole", "danger")
-        self.delete_button.setToolTip("Delete this column and its cards.")
         self.hbox.addWidget(self.title_label, 1)
         self.count_label = QLabel("0", self)
+        self.count_label.setObjectName("column-card-count")
         self.count_label.setToolTip("Visible cards in this column")
         self.hbox.addWidget(self.count_label)
         self.more_button = QToolButton(self)
@@ -121,26 +106,38 @@ class KanbanColumnMenuBar(QWidget):
         self.more_button.setToolTip("Column actions")
         self.more_button.setPopupMode(QToolButton.InstantPopup)
         self.more_menu = QMenu(self.more_button)
+        self.action_add_card_here = self.more_menu.addAction("Add card here")
+        self.action_add_card_here.triggered.connect(lambda _=False: self.parent().addCardForEditing())
+        self.more_menu.addSeparator()
         self.color_action = self.more_menu.addAction("Column color…")
-        self.color_action.triggered.connect(self.accent_picker.showPicker)
+        self.color_action.triggered.connect(self._showAccentPicker)
         self.delete_action = self.more_menu.addAction("Delete column…")
-        self.delete_action.triggered.connect(self.delete_button.click)
+        self.delete_action.setToolTip("Delete this column and its cards.")
         self.more_button.setMenu(self.more_menu)
-        self.accent_picker.hide()
-        self.delete_button.hide()
-        if not self.disable_add_task:
-            self.add_task_button = QPushButton("+")
-            self.add_task_button.setProperty("actionRole", "primary")
-            self.add_task_button.setToolTip("Add a card to this column.")
-            self.hbox.addWidget(self.add_task_button)
+        self.add_task_button = QPushButton("Add Card")
+        self.add_task_button.setProperty("actionRole", "primary")
+        self.add_task_button.setToolTip("Add a card to this column.")
+        self.add_task_button.clicked.connect(lambda _=False: self.parent().addCardForEditing())
+        self.add_task_button.setVisible(False)
+        self.hbox.addWidget(self.add_task_button)
 
         self.hbox.addWidget(self.more_button)
+
+    def _showAccentPicker(self):
+        anchor = self.more_button
+        self.accent_picker.popup(anchor.mapToGlobal(anchor.rect().bottomLeft()))
 
     def _effectiveAccentColor(self):
         parent = self.parent()
         if parent and hasattr(parent, "getAccentColor"):
             return str(parent.getAccentColor() or "").strip()
         return self._accent_color
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        parent = self.parent()
+        if not getattr(parent, "dropEnabled", False):
+            paintBottomShadow(self, UI_COLORS["panel_bg"], depth=2)
 
     def refreshVisualStyle(self):
         self.setStyleSheet(getColumnMenuBarStyle(self._current_scale, self._effectiveAccentColor()))
@@ -152,23 +149,21 @@ class KanbanColumnMenuBar(QWidget):
         self.hbox.setSpacing(max(6, int(round(6 * self._current_scale))))
         self.hbox.setContentsMargins(
             metrics["column_padding_x"],
-            metrics["column_padding_y"],
+            2,
             metrics["column_padding_x"],
-            metrics["column_padding_y"],
+            2,
         )
-        header_height = max(
-            metrics["column_button_height"] + (metrics["column_padding_y"] * 2),
-            metrics["column_title_font"] + 22,
-        )
+        header_height = max(metrics["column_button_height"] + 4, metrics["column_title_font"] + 12)
         self.setMinimumHeight(header_height)
         self.setMaximumHeight(header_height)
         self.title_label.setMinimumHeight(header_height)
         self.title_label.setMaximumHeight(header_height)
         self.refreshVisualStyle()
+        self.more_menu.setStyleSheet(getPopupMenuStyle(self._current_scale))
         self.accent_picker.applyMenuScale(self._current_scale)
-        self.delete_button.setMinimumWidth(max(58, int(round(66 * self._current_scale))))
         if hasattr(self, "add_task_button"):
-            self.add_task_button.setFixedWidth(max(26, int(round(28 * self._current_scale))))
+            self.add_task_button.setText("Add Card")
+            self.add_task_button.setFixedWidth(max(70, round(76 * self._current_scale)))
 
     def initHandlers(self):
         self.title_label.titleChanged.connect(self.titleChangedHandler)
@@ -182,12 +177,12 @@ class KanbanColumnMenuBar(QWidget):
     def setReadOnlyState(self, read_only):
         read_only = bool(read_only)
         self.title_label.setEditingEnabled(not read_only)
-        self.accent_picker.setEnabled(not read_only)
-        self.delete_button.setEnabled(not read_only)
+        if read_only:
+            self.accent_picker.close()
         self.delete_action.setEnabled(not read_only)
         self.color_action.setEnabled(not read_only)
-        if hasattr(self, "add_task_button"):
-            self.add_task_button.setEnabled(not read_only)
+        self.action_add_card_here.setEnabled(not read_only)
+        self.add_task_button.setEnabled(not read_only)
     
     
     ## -- handlers -- ##
@@ -200,12 +195,8 @@ class KanbanColumnMenuBar(QWidget):
                 self.title_label.setText(self.parent().title)
                 errorBox("Invalid Column Title", str(exc))
             
-    def addTaskHandler(self, handler):
-        if hasattr(self, "add_task_button"):
-            self.add_task_button.clicked.connect(lambda _: handler())
-
     def deleteColumnHandler(self, handler):
-        self.delete_button.clicked.connect(handler)
+        self.delete_action.triggered.connect(handler)
 
 #
 # KanbanColumn
@@ -233,6 +224,7 @@ class DroppableColumn(QFrame):
         
         # QSS issue : title-> column-todo.
         initName(self, f"column-{title}")
+        self.setProperty("kanbanColumn", True)
         self.title                  = title
         self.column_id              = generateColumnId()
         self.index_in_parent_layout = index_in_parent_layout
@@ -241,17 +233,21 @@ class DroppableColumn(QFrame):
         self.accent_color          = str(accent_color or "").strip()
         self._current_column_width = None
         self._current_scale = self.app.getMenuScale()
-        self._empty_state_visible = None
+        self._filtering_cards = False
+        self.matching_card_count = 0
+        self._read_only = False
         self._task_batch_depth = 0
         self._task_batch_refresh_pending = False
         self.show_archived = False
+        self._card_density = "detailed"
         self.dropEnabled = False
         self.dropHovered = False
         #
         # if this flag is set, then whole board containing this column will be saved.
         self.needs_saving = False
         
-        self.base_layout = vBoxTop(spacing=0, no_margin=True)
+        self.base_layout = vBoxTop(no_margin=True)
+        self.base_layout.setSpacing(0)
         self.setLayout(self.base_layout)
         self.initMenuBar(title, remove_callback)
         self.initTasksUi()
@@ -261,7 +257,6 @@ class DroppableColumn(QFrame):
         if tasks:
             self.setData(tasks)
         self.applyMenuScale(self.app.getMenuScale())
-        self.refreshColumnFrameStyle()
         
     
     # Saving Helpers
@@ -285,12 +280,20 @@ class DroppableColumn(QFrame):
         return True
 
     def applyReadOnlyState(self, read_only):
+        self._read_only = bool(read_only)
         menu_bar = self.getMenuBarWidget()
         if menu_bar and hasattr(menu_bar, "setReadOnlyState"):
             menu_bar.setReadOnlyState(read_only)
+        if hasattr(self, "empty_state_add_btn"):
+            self.updateEmptyState()
         for task in self.getTasksWidgets():
             if hasattr(task, "applyReadOnlyState"):
                 task.applyReadOnlyState(read_only)
+
+    def setPrimaryColumn(self, is_primary):
+        """Show the prominent Add Card control only while this is first."""
+        self.can_add_tasks = bool(is_primary)
+        self.updateEmptyState()
 
     def resetNeedsSavingFlag(self):
         self.needs_saving = False
@@ -305,11 +308,7 @@ class DroppableColumn(QFrame):
     #   TasksVBox
     #   -------
     def initMenuBar(self, title, remove_callback):
-        if not self.can_add_tasks:
-            menu_bar = KanbanColumnMenuBar(parent=self, title=title, disable_add_task=True)
-        else:
-            menu_bar = KanbanColumnMenuBar(parent=self, title=title, disable_add_task=False)
-            menu_bar.addTaskHandler(self.add_task)
+        menu_bar = KanbanColumnMenuBar(parent=self, title=title)
         menu_bar.deleteColumnHandler(lambda: remove_callback(self) if remove_callback else None)
         # set needsSaving if CRUD happens on TitleBar on Column
         # will be saved under new name.
@@ -319,10 +318,11 @@ class DroppableColumn(QFrame):
         self.base_layout.addWidget(menu_bar, stretch=10)        
 
     def initTasksUi(self):
-        self.tasks_layout = vBoxTop(spacing=8, no_margin=True, l=10, r=10, t=8, b=8)
-        self.base_layout.addLayout(self.tasks_layout, stretch=90)
+        self.tasks_layout = vBoxTop(no_margin=True)
+        self._applyCardStackSpacing()
         self.empty_state = self.buildEmptyState()
         self.base_layout.addWidget(self.empty_state)
+        self.base_layout.addLayout(self.tasks_layout, stretch=90)
         self.updateEmptyState()
 
     def getMenuBarWidget(self):
@@ -344,10 +344,8 @@ class DroppableColumn(QFrame):
         layout.addWidget(self.empty_state_label, alignment=Qt.AlignCenter)
         self.empty_state_add_btn = QPushButton("+ Add Card", container)
         self.empty_state_add_btn.setToolTip("Add the first card to this column.")
-        self.empty_state_add_btn.setVisible(self.can_add_tasks)
         self.empty_state_add_btn.setStyleSheet(getTaskActionButtonStyle(self._current_scale))
-        if self.can_add_tasks:
-            self.empty_state_add_btn.clicked.connect(lambda _: self.add_task())
+        self.empty_state_add_btn.clicked.connect(lambda _: self.addCardForEditing())
         layout.addWidget(self.empty_state_add_btn, alignment=Qt.AlignCenter)
         container.setLayout(layout)
         container.setStyleSheet(
@@ -356,18 +354,20 @@ class DroppableColumn(QFrame):
         return container
 
     def updateEmptyState(self):
-        visible_tasks = [task for task in self.getTasksWidgets() if not task.isHidden()]
+        tasks = self.getTasksWidgets()
+        visible_count = sum(not task.isHidden() for task in tasks)
+        total_count = sum(self.show_archived or not task.isArchived() for task in tasks)
         header = self.getMenuBarWidget()
-        if header is not None and hasattr(header, "count_label"):
-            header.count_label.setText(str(len(visible_tasks)))
-        should_show = len(visible_tasks) == 0
-        if self._empty_state_visible == should_show:
-            return
-        self._empty_state_visible = should_show
-        self.empty_state.setVisible(should_show)
-        if should_show:
-            self.empty_state.raise_()
-        self.scheduleColumnRelayout()
+        count = f"{self.matching_card_count} / {total_count}" if self._filtering_cards else str(visible_count)
+        if header.count_label.text() != count:
+            header.count_label.setText(count)
+        self.empty_state_label.setText("No matching cards" if total_count else "No cards")
+        self.empty_state_add_btn.setVisible(not total_count and not self._read_only)
+        header.add_task_button.setVisible(self.can_add_tasks and bool(total_count))
+        empty = visible_count == 0
+        if self.empty_state.isHidden() == empty:
+            self.empty_state.setVisible(empty)
+            self.scheduleColumnRelayout()
 
     def scheduleColumnRelayout(self):
         board = self.getBoard()
@@ -377,35 +377,14 @@ class DroppableColumn(QFrame):
     def applyMenuScale(self, scale):
         scale = clampMenuScale(scale)
         self._current_scale = scale
-        metrics = getMenuMetrics(scale)
-        inner_width = None
-        if self._current_column_width:
-            inner_width = max(
-                1,
-                self._current_column_width
-                - self.tasks_layout.contentsMargins().left()
-                - self.tasks_layout.contentsMargins().right(),
-            ) if hasattr(self, "tasks_layout") else max(1, self._current_column_width)
-        if self.base_layout:
-            self.base_layout.setSpacing(0)
-        if hasattr(self, "tasks_layout"):
-            self.tasks_layout.setSpacing(max(7, int(round(8 * scale))))
-            side = max(8, metrics["column_padding_x"] - 1)
-            top = max(6, metrics["column_padding_y"] + 1)
-            bottom = max(8, metrics["column_padding_y"] + 2)
-            self.tasks_layout.setContentsMargins(side, top, side, bottom)
-            if self._current_column_width:
-                inner_width = max(
-                    1,
-                    self._current_column_width
-                    - self.tasks_layout.contentsMargins().left()
-                    - self.tasks_layout.contentsMargins().right(),
-                )
-            for task in self.getTasksWidgets():
-                if hasattr(task, "applyCompactWidth"):
-                    task.applyCompactWidth(scale, inner_width)
-                if hasattr(task, "setShowArchived"):
-                    task.setShowArchived(self.show_archived)
+        self.refreshColumnFrameStyle()
+        self._applyCardStackSpacing()
+        inner_width = self.cardContentWidth()
+        for task in self.getTasksWidgets():
+            if hasattr(task, "applyCompactWidth"):
+                task.applyCompactWidth(scale, inner_width)
+            if hasattr(task, "setShowArchived"):
+                task.setShowArchived(self.show_archived)
         menu_bar = self.getMenuBarWidget()
         if menu_bar:
             menu_bar.applyMenuScale(scale)
@@ -415,20 +394,41 @@ class DroppableColumn(QFrame):
             )
         if hasattr(self, "empty_state_add_btn"):
             self.empty_state_add_btn.setStyleSheet(getTaskActionButtonStyle(scale))
-        self.refreshColumnFrameStyle()
 
     def applyCardFontScale(self, scale):
         for task in self.getTasksWidgets():
             if hasattr(task, "applyCardFontScale"):
                 task.applyCardFontScale(scale)
 
+    def _applyCardStackSpacing(self):
+        inset = round(10 * self._current_scale)
+        self.tasks_layout.setContentsMargins(inset, inset, inset, inset)
+        gap = 12 if self._card_density == "detailed" else 5
+        self.tasks_layout.setSpacing(max(4, round(gap * self._current_scale)))
+
+    def setCardDensity(self, mode):
+        """Apply a presentation-only density mode to current and future cards."""
+        mode = str(mode or "detailed").strip().lower()
+        if mode not in {"detailed", "compact"}:
+            raise ValueError("Card density must be 'detailed' or 'compact'.")
+        self._card_density = mode
+        self._applyCardStackSpacing()
+        for task in self.getTasksWidgets():
+            if hasattr(task, "setCardDensity"):
+                task.setCardDensity(mode)
+
+    def cardContentWidth(self):
+        """Return the card width inside the frame and stack insets once fitted."""
+        if self._current_column_width is None:
+            return None
+        margins = self.tasks_layout.contentsMargins()
+        return max(1, self.contentsRect().width() - margins.left() - margins.right())
+
     def applyAdaptiveWidth(self, width, scale):
-        width = max(1, int(width))
-        self._current_column_width = width
+        self._current_column_width = max(1, int(width))
         self._current_scale = clampMenuScale(scale)
-        self.setMinimumWidth(width)
-        self.setMaximumWidth(width)
-        inner_width = max(1, width - self.tasks_layout.contentsMargins().left() - self.tasks_layout.contentsMargins().right())
+        self.setFixedWidth(self._current_column_width)
+        inner_width = self.cardContentWidth()
         for task in self.getTasksWidgets():
             if hasattr(task, "applyCompactWidth"):
                 task.applyCompactWidth(self._current_scale, inner_width)
@@ -441,32 +441,27 @@ class DroppableColumn(QFrame):
             return True
         return any(task.matchesSearch(normalized) for task in self.getTasksWidgets())
 
-    def applySearchFilter(self, query, show_archived=False, priority_filter="", due_filter=""):
+    def applySearchFilter(self, query, show_archived=False, priority_filter="", due_filter="", *, filtering=False):
         self.show_archived = bool(show_archived)
         normalized = (query or "").strip().lower()
         has_meta_filter = bool(priority_filter or due_filter)
-        if not normalized and not has_meta_filter:
-            self.setVisible(True)
-            for task in self.getTasksWidgets():
-                task.applySearchFilter("", self.show_archived, "", "")
-            self.updateEmptyState()
-            return True
-
+        self._filtering_cards = bool(filtering or normalized or has_meta_filter)
         title_matches = bool(normalized) and (normalized in self.title.lower())
-        task_matches = False
+        task_query = "" if title_matches else normalized
+        self.matching_card_count = 0
+        has_visible_card = False
         for task in self.getTasksWidgets():
-            task_visible = task.applySearchFilter(
-                normalized,
+            matched = task.applySearchFilter(
+                task_query,
                 self.show_archived,
                 priority_filter,
                 due_filter,
             )
-            task_matches = task_matches or task_visible
+            self.matching_card_count += int(matched)
+            has_visible_card |= not task.isHidden()
 
-        column_visible = title_matches or task_matches
-        self.setVisible(column_visible)
         self.updateEmptyState()
-        return column_visible
+        return has_visible_card or (title_matches and not has_meta_filter)
     
     
     # Tasks Helpers
@@ -479,13 +474,10 @@ class DroppableColumn(QFrame):
             insert_index = max(0, min(int(index), len(task_widgets)))
         self.tasks_layout.insertWidget(insert_index, task_widget)
         task_widget.setShowArchived(self.show_archived)
-        if self._current_column_width:
-            inner_width = max(
-                1,
-                self._current_column_width
-                - self.tasks_layout.contentsMargins().left()
-                - self.tasks_layout.contentsMargins().right(),
-            )
+        if hasattr(task_widget, "setCardDensity"):
+            task_widget.setCardDensity(self._card_density)
+        inner_width = self.cardContentWidth()
+        if inner_width is not None:
             task_widget.applyCompactWidth(self._current_scale, inner_width)
         if self._task_batch_depth > 0:
             self._task_batch_refresh_pending = True
@@ -571,6 +563,7 @@ class DroppableColumn(QFrame):
         self.title = text
         initName(self, f"column-{text}")
         self.refreshColumnFrameStyle()
+        self.refreshDueDates()
         for task in self.getTasksWidgets():
             if hasattr(task, "applyCardVisualState"):
                 task.applyCardVisualState(force=True)
@@ -588,6 +581,16 @@ class DroppableColumn(QFrame):
             return str(entry.get("accent_color", "") or "").strip()
         return ""
 
+    def isCompletionColumn(self):
+        """Resolve completion through the board's effective stage aliases and overrides."""
+        board = self.getBoard()
+        resolve = getattr(board, "getResolvedColumnTypeEntry", None)
+        return resolve is not None and resolve(self)[0] == "done"
+
+    def refreshDueDates(self):
+        for task in self.getTasksWidgets():
+            task.refreshDueDatePresentation()
+
     def getColumnType(self):
         return self.column_type
 
@@ -602,6 +605,7 @@ class DroppableColumn(QFrame):
         menu_bar = self.getMenuBarWidget()
         if menu_bar and hasattr(menu_bar, "refreshVisualStyle"):
             menu_bar.refreshVisualStyle()
+        self.refreshDueDates()
         for task in self.getTasksWidgets():
             if hasattr(task, "applyCardVisualState"):
                 task.applyCardVisualState(force=True)
@@ -686,6 +690,35 @@ class DroppableColumn(QFrame):
         """ a task is added and SaveData signal is emitted. """
         return self.insertTaskAt(text, index=None, emit_signal=emit_signal)
 
+    def addCardForEditing(self):
+        """Request card creation, deferring until this board finishes hydration."""
+        board = self.getBoard()
+        panel = board._getOwningPanel() if board is not None else None
+        if panel is not None:
+            return panel.addCardToColumn(self)
+        return self.createCardForEditing()
+
+    def createCardForEditing(self):
+        """Create a card immediately after the owning board is ready."""
+        board = self.getBoard()
+        if not self.ensureWritableForInteraction("card creation"):
+            return False
+        if board is not None:
+            current = board._compact_expanded_card
+            if current is not None and not sip.isdeleted(current) and current.isCompactEditing():
+                current.leaveEditorMode()
+            board.showColumns()
+        card = self.add_task()
+        if card is None or not card.enterEditorMode():
+            return False
+        card.getEditor().selectAll()
+        if board is not None:
+            board.refreshDerivedState()
+            panel = board._getOwningPanel()
+            if panel is not None:
+                panel.revealCardEditor(card)
+        return True
+
     def getBoard(self):
         parent_board = self.parentWidget()
         while parent_board and not hasattr(parent_board, "clearDropHighlights"):
@@ -719,6 +752,8 @@ class DroppableColumn(QFrame):
         self.refreshColumnFrameStyle()
 
     def setDropHovered(self, active: bool):
+        if not active and hasattr(self, "_drop_indicator"):
+            self._drop_indicator.hide()
         active = bool(active) and self.dropEnabled
         if self.dropHovered == active:
             return
@@ -726,6 +761,8 @@ class DroppableColumn(QFrame):
         self.refreshColumnFrameStyle()
 
     def clearDropState(self):
+        if hasattr(self, "_drop_indicator"):
+            self._drop_indicator.hide()
         if not self.dropEnabled and not self.dropHovered:
             return
         self.dropEnabled = False
@@ -745,17 +782,27 @@ class DroppableColumn(QFrame):
             return False
         return True
 
-    def _calculateInsertIndex(self, drop_pos, source_task=None):
-        tasks = self.getTasksWidgets()
-        candidates = [task for task in tasks if task is not source_task]
-        if not candidates:
-            return 0
-        drop_y = drop_pos.y()
-        for index, task in enumerate(candidates):
-            midpoint = task.geometry().top() + (task.height() / 2.0)
-            if drop_y < midpoint:
-                return index
-        return len(candidates)
+    def _dropPlacement(self, drop_pos, source_task):
+        """Map a drop beside a visible card to its position in the full stack."""
+        candidates = [task for task in self.getTasksWidgets() if task is not source_task]
+        visible = [(index, task) for index, task in enumerate(candidates) if not task.isHidden()]
+        for index, card in visible:
+            rect = card.geometry()
+            if drop_pos.y() < rect.center().y():
+                return index, rect.top() - 2
+        if visible:
+            index, card = visible[-1]
+            return index + 1, card.geometry().bottom() + 2
+        return len(candidates), self.getMenuBarWidget().geometry().bottom() + 3
+
+    def _showDropIndicator(self, y):
+        if not hasattr(self, "_drop_indicator"):
+            self._drop_indicator = QWidget(self)
+            self._drop_indicator.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self._drop_indicator.setStyleSheet(f"background: {UI_COLORS['drag_hovered']};")
+        self._drop_indicator.setGeometry(10, y, max(1, self.width() - 20), 2)
+        self._drop_indicator.raise_()
+        self._drop_indicator.show()
 
     def _reindexTasks(self):
         for index, task in enumerate(self.getTasksWidgets()):
@@ -763,43 +810,57 @@ class DroppableColumn(QFrame):
             # QTextDocument here made a large-board hydration quadratic.
             task.task_data["position"] = index
 
-    def _moveTaskWithinColumn(self, task_widget, insert_index):
-        if not self.ensureWritableForInteraction("card move"):
-            return
-        tasks = self.getTasksWidgets()
-        if task_widget not in tasks:
-            return
-        self.tasks_layout.removeWidget(task_widget)
-        self.tasks_layout.insertWidget(insert_index, task_widget)
+    def moveCardHere(self, card, insert_index, *, record_undo=True, reveal=False):
+        """Move a loaded card within its board and optionally record its original position."""
+        source = card.parent_column
+        board = self.getBoard()
+        if (not isinstance(card, DraggableTask) or source.getBoard() is not board
+                or not self.ensureWritableForInteraction("card move")):
+            return False
+        original_index = source.getTasksWidgets().index(card)
+        task_id = card.getData()["task_id"]
+        if source is self:
+            if insert_index == original_index:
+                return True
+            self.tasks_layout.removeWidget(card)
+            self.tasks_layout.insertWidget(insert_index, card)
+        else:
+            moved = self.insertTaskAt(card.getData(), index=insert_index, emit_signal=False)
+            if moved is None:
+                return False
+            card.deleteAll()
+            source._reindexTasks()
+            source.setNeedsSavingFlag()
+            source.updateEmptyState()
         self._reindexTasks()
         self.setNeedsSavingFlag()
-        board = self.getBoard()
-        if board and hasattr(board, "scheduleDerivedStateRefresh"):
-            board.scheduleDerivedStateRefresh(delay_ms=0)
         self.saveData.emit()
         self.updateEmptyState()
-    
-    ## -- Events --     
+        board.refreshDerivedState()
+        panel = board._getOwningPanel()
+        if record_undo and panel is not None:
+            panel.registerCardMoveUndo(board, source, self, task_id, original_index)
+        if reveal and panel is not None and source is not self:
+            if moved.isVisible():
+                panel.revealColumnControl(self, moved)
+                moved.setFocus(Qt.OtherFocusReason)
+            else:
+                panel.showCardHiddenByFilters()
+        return True
+
     def dragEnterEvent(self, event):
-        if not self._canAcceptTaskDrop(event):
-            event.ignore()
-            return
-        board = self.getBoard()
-        source_column = getattr(event.source(), "parent_column", None)
-        if board:
-            board.activateDropCandidates(source_column=source_column)
-            board.setHoveredDropColumn(self)
-        event.acceptProposedAction()
+        self.dragMoveEvent(event)
 
     def dragMoveEvent(self, event):
         if not self._canAcceptTaskDrop(event):
             event.ignore()
             return
         board = self.getBoard()
-        source_column = getattr(event.source(), "parent_column", None)
-        if board:
-            board.activateDropCandidates(source_column=source_column)
-            board.setHoveredDropColumn(self)
+        source = event.source()
+        board.activateDropCandidates(source_column=source.parent_column)
+        board.setHoveredDropColumn(self)
+        _, y = self._dropPlacement(event.pos(), source)
+        self._showDropIndicator(y)
         event.acceptProposedAction()
 
     def dragLeaveEvent(self, event):
@@ -807,37 +868,20 @@ class DroppableColumn(QFrame):
         if board:
             board.setHoveredDropColumn(None)
         super().dragLeaveEvent(event)
-    
-    def dropEvent(self, event):
-        if not self.ensureWritableForInteraction("card move"):
-            event.ignore()
-            return
-        board = self.getBoard()
-        if not self._canAcceptTaskDrop(event):
-            if board:
-                board.clearDropHighlights()
-            event.ignore()
-            return
-        source_task = event.source()
-        source_column = source_task.parent_column if hasattr(source_task, "parent_column") else None
-        insert_index = self._calculateInsertIndex(event.pos(), source_task=source_task)
-        if source_column == self:
-            self._moveTaskWithinColumn(source_task, insert_index)
-            if board:
-                board.clearDropHighlights()
-            event.acceptProposedAction()
-            return
 
-        _, task_data = getTitleNTextFromMimeDataFromDraggableTask(event)
-        self.insertTaskAt(task_data, index=insert_index, emit_signal=True)
-        self.setNeedsSavingFlag()
-        source_task.deleteAll()
-        if source_column:
-            source_column._reindexTasks()
-            source_column.setNeedsSavingFlag()
+    def dropEvent(self, event):
+        board = self.getBoard()
+        if self._canAcceptTaskDrop(event):
+            card = event.source()
+            index, _ = self._dropPlacement(event.pos(), card)
+            if self.moveCardHere(card, index):
+                event.acceptProposedAction()
+            else:
+                event.ignore()
+        else:
+            event.ignore()
         if board:
             board.clearDropHighlights()
-        event.acceptProposedAction()
 
     def setShowArchived(self, show_archived):
         self.show_archived = bool(show_archived)

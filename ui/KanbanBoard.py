@@ -13,12 +13,13 @@ from PyQt5 import sip
 
 from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QPushButton, QHBoxLayout,
-    QSizePolicy, QToolButton, QMenu, QAction, QScrollArea, QLabel
+    QSizePolicy, QToolButton, QMenu, QAction, QScrollArea, QLabel, QComboBox
 )
 from PyQt5.QtCore import Qt, QDate, QEvent, QTimer, QSize
 from PyQt5.QtGui import QFont
 
 from .KanbanTask import *
+from .due_dates import dueDateKind, matchesDueFilter, parseDueDate
 from .KanbanColumn import *
 from .const import *
 from .CustomWidget import *
@@ -106,11 +107,15 @@ class KanbanBoardMenuButton(QToolButton):
 
 
 class KanbanBoardTitleBar(QWidget):
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if not self.property("keyboardSelected"):
+            paintBottomShadow(self, UI_COLORS["app_bg"])
+
     def __init__(self, parent, title):
         super().__init__(parent)
         setWidgetName(self, NAME_BOARDTITLEBAR)
         self.title = title
-        self._compact_layout = False
         self.initUi()
         self.initHandler()
 
@@ -134,36 +139,20 @@ class KanbanBoardTitleBar(QWidget):
         self.title_edit.getViewer().setToolTip("Click to collapse or expand. Double-click to rename this board.")
         self.title_edit.getEditor().setToolTip("Rename board. Press Enter or click away to save.")
 
-        self.btn_move_up = KanbanBoardButton(text="", tooltip="Move Board Up", icon_name="move_up")
-        self.btn_move_down = KanbanBoardButton(text="", tooltip="Move Board Down", icon_name="move_down")
         self.btn_add_column = KanbanBoardButton(
             text="",
             tooltip="Add New Column",
             role="accent",
             icon_name="add",
         )
-        self.btn_delete = KanbanBoardButton(
-            text="",
-            tooltip="Delete This Board",
-            role="danger",
-            icon_name="delete",
-        )
-        self.summary_total = QLabel("Total 0")
-        self.summary_done = QLabel("Done 0")
-        self.summary_blocked = QLabel("Blocked 0")
-        self.summary_widgets = [
-            self.summary_total,
-            self.summary_done,
-            self.summary_blocked,
-        ]
-        self.summary_layout = QHBoxLayout()
-        self.summary_layout.setAlignment(Qt.AlignVCenter)
-        self.summary_layout.setContentsMargins(0, 0, 0, 0)
-        self.summary_layout.setSpacing(3)
-        for label in self.summary_widgets:
-            label.setAlignment(Qt.AlignCenter)
-            label.setProperty("summaryType", "board")
-            self.summary_layout.addWidget(label)
+        self._summary_loaded = True
+        self._is_collapsed = False
+        self.density_selector = QComboBox(self)
+        self.density_selector.setObjectName("board-density-selector")
+        self.density_selector.addItem("Detailed ▾", "detailed")
+        self.density_selector.addItem("Compact ▾", "compact")
+        self.density_selector.setToolTip("Choose how cards are displayed on this board")
+        self.density_selector.setAccessibleName("Card density")
         self.lbl_loading = QLabel("Loading...")
         self.lbl_loading.setVisible(False)
         self.lbl_loading.setAlignment(Qt.AlignCenter)
@@ -201,47 +190,53 @@ class KanbanBoardTitleBar(QWidget):
         self.button_layout.setAlignment(Qt.AlignVCenter)
         self.button_layout.setContentsMargins(0, 0, 0, 0)
         self.button_layout.setSpacing(4)
-        self.button_layout.addWidget(self.btn_move_up, alignment=Qt.AlignVCenter)
-        self.button_layout.addWidget(self.btn_move_down, alignment=Qt.AlignVCenter)
         self.button_layout.addWidget(self.btn_add_column, alignment=Qt.AlignVCenter)
         self.button_layout.addWidget(self.menu_button, alignment=Qt.AlignVCenter)
 
         self.layout.addWidget(self.btn_toggle_visibility, alignment=Qt.AlignVCenter)
         self.layout.addWidget(self.title_edit, 1, Qt.AlignVCenter)
+        self.plain_summary = QLabel(self)
+        self.plain_summary.setWordWrap(False)
+        self.layout.addWidget(self.plain_summary)
+        self.summary_spacer = QWidget(self)
+        self.layout.addWidget(self.summary_spacer, 1)
         self.layout.addSpacing(4)
-        self.layout.addLayout(self.summary_layout)
+        self.columns_button = QToolButton(self)
+        self.columns_button.setText("Columns")
+        self.columns_button.setPopupMode(QToolButton.InstantPopup)
+        self.columns_menu = QMenu(self.columns_button)
+        self.columns_button.setMenu(self.columns_menu)
+        self.columns_button.hide()
+        self.layout.addWidget(self.columns_button, alignment=Qt.AlignVCenter)
+        self.layout.addWidget(self.density_selector, alignment=Qt.AlignVCenter)
         self.layout.addWidget(self.lbl_loading, alignment=Qt.AlignVCenter)
         self.layout.addSpacing(4)
         self.layout.addLayout(self.button_layout)
         self.setCollapsed(False)
+        self._summary_loaded = True
         self.setHydrationState("loaded")
         self.applyMenuScale(DEFAULT_MENU_SCALE)
 
     def initHandler(self):
         self.title_edit.titleChanged.connect(self.titleChangedHandler)
 
-    def wgtMoveBoardUpButton(self):
-        return self.btn_move_up
-
-    def wgtMoveBoardDownButton(self):
-        return self.btn_move_down
-
-    def wgtAddColumnButton(self):
-        return self.btn_add_column
-
-    def wgtDeleteColumnButton(self):
-        return self.btn_delete
-
-    def wgtToggleCollapseButton(self):
-        return self.btn_toggle_visibility
+    def updateActionNames(self):
+        title = self.title_edit.getViewer().text()
+        action = "Expand" if self._is_collapsed else "Collapse"
+        self.btn_toggle_visibility.setAccessibleName(f"{action} {title}")
+        self.btn_add_column.setAccessibleName(f"Add column to {title}")
+        self.menu_button.setAccessibleName(f"Actions for {title}")
 
     def visibilityHandler(self, handler):
         self.btn_toggle_visibility.clicked.connect(handler)
         self.title_edit.getViewer().clicked.connect(handler)
 
     def setCollapsed(self, collapsed):
+        self._is_collapsed = bool(collapsed)
+        self.updateActionNames()
         self.setProperty("collapsed", collapsed)
         self.btn_toggle_visibility.setAppIcon("chevron_right" if collapsed else "expand_more")
+        self._refreshSummaryVisibility()
         self.style().unpolish(self)
         self.style().polish(self)
         self.update()
@@ -250,9 +245,9 @@ class KanbanBoardTitleBar(QWidget):
         metrics = getMenuMetrics(scale)
         self.layout.setContentsMargins(
             metrics["board_header_padding_x"],
-            metrics["board_header_padding_y"],
+            2,
             metrics["board_header_padding_x"],
-            metrics["board_header_padding_y"],
+            2,
         )
         self.layout.setSpacing(metrics["board_header_spacing"])
         self.setStyleSheet(getBoardHeaderStyle())
@@ -262,26 +257,28 @@ class KanbanBoardTitleBar(QWidget):
             widget.setMaximumHeight(title_height)
         self.title_edit.setStyleSheet(getBoardTitleStyle(scale))
         self.applyBoardTitleTypography(scale)
-        self.summary_layout.setSpacing(max(4, int(round(5 * clampMenuScale(scale)))))
-        self.summary_total.setStyleSheet(getSummaryChipStyle(scale, "total"))
-        self.summary_done.setStyleSheet(getSummaryChipStyle(scale, "done"))
-        self.summary_blocked.setStyleSheet(getSummaryChipStyle(scale, "blocked"))
+        self.plain_summary.setStyleSheet(
+            f"color: {UI_COLORS['text_secondary']}; font-size: {metrics['toolbar_font']}px;"
+        )
+        self._refreshSummaryVisibility()
+        self.columns_button.setStyleSheet(getTopToolbarButtonStyle(scale).replace("QPushButton", "QToolButton"))
+        self.columns_menu.setStyleSheet(getPopupMenuStyle(scale))
+        density_style = globals().get("getBoardDensitySelectorStyle")
+        if density_style is not None:
+            self.density_selector.setStyleSheet(density_style(scale))
+        else:
+            self.density_selector.setStyleSheet(
+                f"font-size: {max(10, metrics['toolbar_font'] - 1)}px; padding: 0 6px;"
+            )
+        self.density_selector.setFixedHeight(max(22, metrics["board_button_size"] - 2))
         self.lbl_loading.setStyleSheet(
             f"color: {UI_COLORS['text_secondary']}; font-size: {max(10, metrics['toolbar_font'] - 1)}px; font-weight: 600;"
         )
         self.btn_toggle_visibility.applyMenuScale(scale)
-        self.btn_move_up.applyMenuScale(scale)
-        self.btn_move_down.applyMenuScale(scale)
         self.btn_add_column.applyMenuScale(scale)
-        self.btn_delete.applyMenuScale(scale)
         self.menu_button.applyMenuScale(scale)
         self.button_layout.setSpacing(max(4, int(round(4 * clampMenuScale(scale)))))
         self.menu.setStyleSheet(getPopupMenuStyle(scale))
-
-    def setCompactLayout(self, compact):
-        self._compact_layout = bool(compact)
-        self.btn_move_up.setVisible(not self._compact_layout)
-        self.btn_move_down.setVisible(not self._compact_layout)
         self.title_edit.setMinimumWidth(0)
         self.layout.activate()
         self.updateGeometry()
@@ -309,24 +306,58 @@ class KanbanBoardTitleBar(QWidget):
         if hasattr(editor, "setTextMargins"):
             editor.setTextMargins(horizontal_padding, 0, horizontal_padding, 0)
 
-    def setSummary(self, total, done, blocked):
-        self.summary_total.setText(f"Total {total}")
-        self.summary_done.setText(f"Done {done}")
-        self.summary_blocked.setText(f"Blocked {blocked}")
+    def setSummary(self, total, in_progress, done, blocked):
+        self._plain_summary_counts = (total, in_progress, done, blocked)
+        self._refreshSummaryVisibility()
+
+    def setCardDensity(self, density):
+        index = self.density_selector.findData(density)
+        if index >= 0:
+            self.density_selector.setCurrentIndex(index)
+
+    def _refreshSummaryVisibility(self):
+        loaded = getattr(self, "_summary_loaded", True)
+        collapsed = getattr(self, "_is_collapsed", False)
+        matching_summary = getattr(self, "_matching_summary", None)
+        self.plain_summary.setVisible(
+            matching_summary is not None or (loaded and hasattr(self, "_plain_summary_counts"))
+        )
+        self.title_edit.setProperty("naturalTitleWidth", True)
+        self.title_edit.updateGeometry()
+        self.layout.setStretchFactor(self.title_edit, 0)
+        if matching_summary is not None:
+            self.plain_summary.setText(matching_summary)
+            self.plain_summary.setToolTip(matching_summary)
+        elif hasattr(self, "_plain_summary_counts"):
+            total, in_progress, done, blocked = self._plain_summary_counts
+            count = f"{total} card" if total == 1 else f"{total} cards"
+            details = [f"{amount} {label}" for amount, label in
+                       ((in_progress, "in progress"), (done, "done"), (blocked, "blocked")) if amount]
+            summary = " · ".join([count, *details]) if collapsed else count
+            self.plain_summary.setText(summary)
+            self.plain_summary.setToolTip(summary)
+
+    def setSummaryHydrated(self, hydrated):
+        self._summary_loaded = bool(hydrated)
+        self._refreshSummaryVisibility()
+
+    def setMatchingCardCount(self, count, total=0):
+        """Display the filtered count alongside the board total."""
+        unit = "card" if count == 1 else "cards"
+        self._matching_summary = None if count is None else f"{count} matching {unit} · {total} total"
+        self._refreshSummaryVisibility()
 
     def setHydrationState(self, state):
         normalized = str(state or "loaded").strip().lower()
         show_summary = normalized in {"loaded", "preview"}
         show_loading = normalized == "loading"
-        for label in self.summary_widgets:
-            label.setVisible(show_summary)
+        self.setSummaryHydrated(show_summary)
         self.lbl_loading.setVisible(show_loading)
 
     def addColumnHandler(self, handler):
         self.btn_add_column.clicked.connect(handler)
 
     def deleteBoardHandler(self, handler):
-        self.btn_delete.clicked.connect(handler)
         self.action_delete.triggered.connect(handler)
 
     def duplicateBoardHandler(self, handler):
@@ -362,11 +393,9 @@ class KanbanBoardTitleBar(QWidget):
                 errorBox("Invalid Board Title", str(exc))
 
     def moveUpHandler(self, handler):
-        self.btn_move_up.clicked.connect(handler)
         self.action_move_up.triggered.connect(handler)
 
     def moveDownHandler(self, handler):
-        self.btn_move_down.clicked.connect(handler)
         self.action_move_down.triggered.connect(handler)
 
     def setArchiveState(self, archived):
@@ -382,27 +411,10 @@ class KanbanBoardTitleBar(QWidget):
         self.style().polish(self)
         self.update()
 
-    def setManualOrderingState(self, enabled, can_move_up=True, can_move_down=True, reason=""):
-        manual_enabled = bool(enabled)
-        move_up_enabled = manual_enabled and bool(can_move_up)
-        move_down_enabled = manual_enabled and bool(can_move_down)
-        self.btn_move_up.setEnabled(move_up_enabled)
-        self.btn_move_down.setEnabled(move_down_enabled)
-        if not manual_enabled:
-            tooltip = reason or "Board order is controlled by the active sort mode."
-            self.btn_move_up.setToolTip(tooltip)
-            self.btn_move_down.setToolTip(tooltip)
-            return
-        self.btn_move_up.setToolTip("Move Board Up" if move_up_enabled else "Already at top of this pin group")
-        self.btn_move_down.setToolTip("Move Board Down" if move_down_enabled else "Already at bottom of this pin group")
-
     def setReadOnlyState(self, read_only):
         read_only = bool(read_only)
         self.title_edit.setEditingEnabled(not read_only)
         self.btn_add_column.setEnabled(not read_only)
-        self.btn_delete.setEnabled(not read_only)
-        self.btn_move_up.setEnabled(not read_only)
-        self.btn_move_down.setEnabled(not read_only)
         for action in (
             self.action_pin,
             self.action_move_up,
@@ -468,10 +480,19 @@ class CollapsibleKanbanBoard(QWidget):
         self.setObjectName(f"board-{title}")
         self.title = title
         self.board_id = str(
-            (initial_payload or {}).get("board_id")
-            or board_id
+            board_id
+            or (initial_payload or {}).get("board_id")
             or generateBoardStorageId()
         ).strip()
+        self._density_workspace = (
+            app.getDataDirectory() if hasattr(app, "getDataDirectory") else ""
+        )
+        config = app.getConfig() if hasattr(app, "getConfig") else None
+        self._card_density = (
+            config.getBoardDensity(self.board_id, self._density_workspace)
+            if config is not None and hasattr(config, "getBoardDensity")
+            else "detailed"
+        )
         self.archived = bool(archived)
         self.archived_at = str(archived_at or "").strip() if self.archived else ""
         self.archived_from_category = str(archived_from_category or "").strip() if self.archived else ""
@@ -504,7 +525,6 @@ class CollapsibleKanbanBoard(QWidget):
             self.column_type_catalog_overrides,
         )
         self.index_in_parent_layout = index_in_parent_layout
-        self.display_index = index_in_parent_layout
         self.saver = saver
         self.force_save = False
         self.is_dirty = False
@@ -528,7 +548,9 @@ class CollapsibleKanbanBoard(QWidget):
         self._search_forced_header_only = False
         self._user_collapsed = False
         self.show_archived = False
-        self._compact_layout = False
+        self._compact_expanded_card = None
+        self._pending_compact_expansion_task_id = ""
+        self._pending_card_edit_task_id = ""
         self._derived_state_refresh_pending = False
         self._derived_state_timer = QTimer(self)
         self._derived_state_timer.setSingleShot(True)
@@ -548,6 +570,8 @@ class CollapsibleKanbanBoard(QWidget):
             export_callback,
             save_template_callback,
         )
+        self.title_bar.setCardDensity(self._card_density)
+        self.title_bar.density_selector.currentIndexChanged.connect(self._onCardDensitySelected)
         self.initColumnsUi()
         if self._lazy_hydration_enabled:
             self._setHydrationState(self.HYDRATION_UNLOADED)
@@ -596,11 +620,14 @@ class CollapsibleKanbanBoard(QWidget):
             return
         old_title = self.title
         self.title = title
+        self.title_bar.title_edit.setText(title)
+        self.title_bar.updateActionNames()
         self.initSaver()
         self.setObjectName(f"board-{self.title}")
         self._updateStoredPayloadMetadata()
         if parent_app and hasattr(parent_app, "bui_man"):
             parent_app.bui_man.noteBoardTitleChanged(old_title, self.title)
+            parent_app.refreshBoardContext()
         self.markDirty()
         self.refreshDerivedState()
         return True
@@ -970,9 +997,57 @@ class CollapsibleKanbanBoard(QWidget):
         self._setHydrationState(self.HYDRATION_LOADED)
         self.clearPreparedTaskViews()
         self._finishHydrationSession()
+        self._consumePendingCompactExpansion()
         self._last_filter_signature = None
+        if not self._user_collapsed and not self._search_forced_header_only:
+            self.visibility(True)
+        self._openPendingCardEditor()
         self.scheduleDerivedStateRefresh(delay_ms=0)
         return True
+
+    def requestPreviewCardEdit(self, task_id):
+        """Carry an edit request to the live card when its preview is replaced."""
+        if not task_id or self._is_disposed or not self.ensureWritableForInteraction("card editing"):
+            return False
+        self._pending_card_edit_task_id = task_id
+        if self.isHydrated():
+            return self._openPendingCardEditor()
+        if self.isHydrationLoading() or self.requestHydration(reason="preview edit", explicit=True):
+            return True
+        self._pending_card_edit_task_id = ""
+        return False
+
+    def _openPendingCardEditor(self):
+        """Open the requested live card if its board and card are still visible."""
+        task_id = self._pending_card_edit_task_id
+        self._pending_card_edit_task_id = ""
+        if not task_id or not self.isExpanded():
+            return False
+        for column in self.getColumnsWidgets():
+            for card in column.getTasksWidgets():
+                if card.getData().get("task_id") != task_id or not card.isVisible():
+                    continue
+                if not card.enterEditorMode():
+                    return False
+                panel = self._getOwningPanel()
+                if panel is not None:
+                    panel.revealCardEditor(card)
+                return True
+        return False
+
+    def _consumePendingCompactExpansion(self):
+        """Expand the hydrated replacement for a preview card disclosed during loading."""
+        task_id = self._pending_compact_expansion_task_id
+        self._pending_compact_expansion_task_id = ""
+        if not task_id or self.cardDensity() != "compact" or not self.isHydrated():
+            return False
+        for column in self.getColumnsWidgets():
+            for card in column.getTasksWidgets():
+                data = card.getData() if hasattr(card, "getData") else {}
+                if str(data.get("task_id", "") or "").strip() != task_id:
+                    continue
+                return self.requestCompactCardExpansion(card, True)
+        return False
 
     def _normalizeGlobalColumnTypeCatalog(self, catalog):
         if catalog is None:
@@ -1039,6 +1114,7 @@ class CollapsibleKanbanBoard(QWidget):
     def refreshColumnTypePresentation(self):
         for column in getattr(self, "columns", []):
             column.refreshColumnFrameStyle()
+            column.refreshDueDates()
             for task in column.getTasksWidgets():
                 if hasattr(task, "applyCardVisualState"):
                     task.applyCardVisualState(force=True)
@@ -1096,6 +1172,7 @@ class CollapsibleKanbanBoard(QWidget):
         normalized = normalizeTaskData(task_data)
         return (
             str(normalized.get("text", "")),
+            tuple(normalized["tags"]),
             str(normalized.get("priority", "")),
             str(normalized.get("due", "")),
             bool(normalized.get("archived", False)),
@@ -1110,19 +1187,17 @@ class CollapsibleKanbanBoard(QWidget):
             return cached
         normalized = normalizeTaskData(task_data)
         due_text = str(normalized.get("due", "")).strip()
-        parsed_due = self._parseDueDate(due_text)
-        due_kind = self._getDueKind(parsed_due) if parsed_due.isValid() else ("none" if not due_text else "due")
         metadata = {
             "data": normalized,
             "search_index": buildTaskSearchIndex(normalized),
             "priority": str(normalized.get("priority", "")).strip().lower(),
-            "due_kind": due_kind,
+            "due_date": parseDueDate(due_text),
             "archived": bool(normalized.get("archived", False)),
         }
         self._task_metadata_cache[signature] = metadata
         return metadata
 
-    def _taskMetadataMatchesFilters(self, metadata, query, priority_filter, due_filter):
+    def _taskMetadataMatchesFilters(self, metadata, query, priority_filter, due_filter, completed, today):
         needle = str(query or "").strip().lower()
         if needle and needle not in metadata["search_index"]:
             return False
@@ -1131,14 +1206,8 @@ class CollapsibleKanbanBoard(QWidget):
             return False
         due = str(due_filter or "").strip().lower()
         if due:
-            kind = metadata["due_kind"]
-            if due == "none" and kind != "none":
-                return False
-            if due == "overdue" and kind != "due_overdue":
-                return False
-            if due == "today" and kind != "due_today":
-                return False
-            if due == "upcoming" and kind not in {"due", "due_upcoming", "due_soon"}:
+            kind = dueDateKind(metadata["data"]["due"], metadata["due_date"], completed, today)
+            if not matchesDueFilter(kind, due):
                 return False
         return self.show_archived or not metadata["archived"]
 
@@ -1209,6 +1278,9 @@ class CollapsibleKanbanBoard(QWidget):
         self.columns_host.installEventFilter(self)
         self.body_container.viewport().installEventFilter(self)
         self.body_container.horizontalScrollBar().installEventFilter(self)
+        scrollbar = self.body_container.horizontalScrollBar()
+        scrollbar.rangeChanged.connect(self._updateColumnPicker)
+        self.title_bar.columns_menu.aboutToShow.connect(self._populateColumnPicker)
         self.body_container.setWidget(self.columns_host)
         self.layout().addWidget(self.body_container)
         self.is_visible = True
@@ -1226,8 +1298,17 @@ class CollapsibleKanbanBoard(QWidget):
     def addColumnToUi(self, column):
         self.columns_layout.addWidget(column)
         self.columns.append(column)
+        self.refreshPrimaryColumn()
         column.applyMenuScale(self.app.getMenuScale())
+        if hasattr(column, "setCardDensity"):
+            column.setCardDensity(self.cardDensity())
         self._scheduleLayoutRefresh()
+
+    def refreshPrimaryColumn(self):
+        """Keep the prominent card creation control on the current first column."""
+        for index, column in enumerate(self.columns):
+            if hasattr(column, "setPrimaryColumn"):
+                column.setPrimaryColumn(index == 0)
 
     def getVisibleDropColumns(self, source_column=None):
         visible_columns = []
@@ -1265,6 +1346,7 @@ class CollapsibleKanbanBoard(QWidget):
             self.body_container.setMaximumHeight(0)
             self._last_height_state = None
         self.title_bar.setCollapsed(not val)
+        self._updateColumnPicker()
         self.layout().activate()
         self.adjustSize()
         self.updateGeometry()
@@ -1274,11 +1356,17 @@ class CollapsibleKanbanBoard(QWidget):
 
     def applyMenuScale(self, scale):
         self.setStyleSheet(getBoardContainerStyle(scale))
-        self.layout().setSpacing(max(3, int(round(4 * clampMenuScale(scale)))))
-        self.columns_layout.setSpacing(max(5, int(round(6 * clampMenuScale(scale)))))
-        metrics = getMenuMetrics(scale)
-        min_height = max(BOARD_BODY_MIN_HEIGHT, metrics["board_title_min_height"] + 36)
-        self.body_container.setMinimumHeight(min_height if self.is_visible else 0)
+        scrollbar_style = f"""
+QScrollBar:horizontal {{ height: 12px; border: none; background: {UI_COLORS['surface_bg']}; }}
+QScrollBar::handle:horizontal {{ min-width: 24px; background: {UI_COLORS['border_strong']}; }}
+QScrollBar::handle:horizontal:hover {{ background: {UI_COLORS['accent']}; }}
+QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {{ width: 0; }}
+QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {{ background: transparent; }}
+"""
+        self.body_container.horizontalScrollBar().setStyleSheet(scrollbar_style)
+        self.layout().setContentsMargins(0, 0, 0, 5)
+        self.layout().setSpacing(3)
+        self.columns_layout.setSpacing(max(5, round(9 * clampMenuScale(scale))))
         self.title_bar.applyMenuScale(scale)
         for column in self.columns:
             column.applyMenuScale(scale)
@@ -1286,30 +1374,110 @@ class CollapsibleKanbanBoard(QWidget):
                 column.setShowArchived(self.show_archived)
         self._scheduleLayoutRefresh()
 
-    def setCompactLayout(self, compact):
-        self._compact_layout = bool(compact)
-        if hasattr(self, "title_bar"):
-            self.title_bar.setCompactLayout(self._compact_layout)
-        self._scheduleLayoutRefresh()
-
     def applyCardFontScale(self, scale):
         for column in self.columns:
             if hasattr(column, "applyCardFontScale"):
                 column.applyCardFontScale(scale)
 
+    def cardDensity(self):
+        """Return the board's saved card presentation density."""
+        return self._card_density
+
+    def setCardDensity(self, mode):
+        """Apply and persist Detailed/Compact density for this board ID."""
+        density = str(mode or "detailed").strip().lower()
+        if density not in {"detailed", "compact"}:
+            density = "detailed"
+        changed = density != self._card_density
+        if not changed:
+            return False
+        self._pending_compact_expansion_task_id = ""
+        self._card_density = density
+        if hasattr(self, "title_bar"):
+            self.title_bar.setCardDensity(density)
+        for column in getattr(self, "columns", []):
+            if hasattr(column, "setCardDensity"):
+                column.setCardDensity(density)
+        self._compact_expanded_card = None
+        if density == "compact":
+            for column in getattr(self, "columns", []):
+                for card in (column.getTasksWidgets() if hasattr(column, "getTasksWidgets") else []):
+                    if getattr(card, "isCompactEditing", lambda: False)():
+                        self._compact_expanded_card = card
+                        break
+                if self._compact_expanded_card is not None:
+                    break
+        config = self.app.getConfig() if hasattr(self.app, "getConfig") else None
+        if config is not None and hasattr(config, "setBoardDensity"):
+            config.setBoardDensity(self.board_id, density, self._density_workspace)
+        return True
+
+    def _onCardDensitySelected(self, _index):
+        self.setCardDensity(self.title_bar.density_selector.currentData())
+
+    def requestCompactCardExpansion(self, card, expanded):
+        """Authorize a compact card expansion without discarding another draft."""
+        if self.cardDensity() != "compact":
+            return False
+        if not self.isHydrated():
+            if expanded and isinstance(card, TaskPreviewWidget):
+                data = card.getData() if hasattr(card, "getData") else {}
+                task_id = str(data.get("task_id", "") or "").strip()
+                if task_id:
+                    self._pending_compact_expansion_task_id = task_id
+                    accepted = self.requestHydration(reason="compact card expansion", explicit=True)
+                    if not accepted and not (self.isHydrationLoading() or self.isHydrationWarming()):
+                        self._pending_compact_expansion_task_id = ""
+            return False
+        parent_column = getattr(card, "parent_column", None)
+        if parent_column is None or not hasattr(parent_column, "getBoard") or parent_column.getBoard() is not self:
+            return False
+        if not expanded:
+            if self._compact_expanded_card is not card and (
+                not hasattr(card, "isCompactExpanded") or not card.isCompactExpanded()
+            ):
+                return True
+            changed = bool(card._applyCompactExpanded(False))
+            if self._compact_expanded_card is card:
+                self._compact_expanded_card = None
+            return changed
+        if getattr(card, "isCompactEditing", lambda: False)():
+            return False
+        current = self._compact_expanded_card
+        if current is not None and _qtObjectDeleted(current):
+            self._compact_expanded_card = None
+            current = None
+        if current is not None and current is not card:
+            current_column = getattr(current, "parent_column", None)
+            if current_column is None or current_column.getBoard() is not self:
+                self._compact_expanded_card = None
+                current = None
+            elif getattr(current, "isCompactEditing", lambda: False)():
+                return False
+            else:
+                current._applyCompactExpanded(False)
+                self._compact_expanded_card = None
+        if current is card and hasattr(card, "isCompactExpanded") and card.isCompactExpanded():
+            return True
+        accepted = bool(card._applyCompactExpanded(True))
+        if accepted:
+            self._compact_expanded_card = card
+        return accepted
+
     def showColumns(self):
+        self._user_collapsed = False
         if not self.isHydrated():
             if self.hasPreviewContent():
                 self.requestHydration(reason="board open", explicit=True)
             elif not self.ensureHydratedForInteraction("board open"):
                 return
-        self._user_collapsed = False
         if not self.isExpanded():
             self.visibility(True)
         self.is_visible = True
 
     def hideColumns(self):
         self._user_collapsed = True
+        self._pending_card_edit_task_id = ""
         if self.isExpanded():
             self.visibility(False)
         self.is_visible = False
@@ -1378,6 +1546,7 @@ class CollapsibleKanbanBoard(QWidget):
             return
         self.columns.remove(column)
         self.columns_layout.removeWidget(column)
+        self.refreshPrimaryColumn()
         self.log.info(f"DeletedColumn :: {column.title}")
         self.markDirty()
         column.deleteLater()
@@ -1485,6 +1654,7 @@ class CollapsibleKanbanBoard(QWidget):
             self.global_column_type_catalog = self._normalizeGlobalColumnTypeCatalog(self.global_column_type_catalog)
             self.column_type_catalog_overrides = normalized_catalog_overrides
             self.column_type_catalog = resolved_catalog
+            self._invalidateDerivedCaches()
             for column in self.getColumnsWidgets():
                 column_type = normalized_overrides.get(
                     getattr(column, "column_id", ""),
@@ -1559,12 +1729,16 @@ class CollapsibleKanbanBoard(QWidget):
             bool(self.show_archived),
             int(self._dirty_revision),
             str(self._hydration_state),
+            QDate.currentDate(),
         )
         if signature == self._last_filter_signature:
             return
-        self._search_query, self._priority_filter, self._due_filter, _show_archived, _revision, _state = signature
+        self._search_query, self._priority_filter, self._due_filter = signature[:3]
         self._last_filter_signature = signature
         self._applySearchFilter()
+
+    def matchesWorkspaceFilters(self):
+        return not self._search_forced_header_only
 
     def hasActiveSearch(self):
         return bool(self._search_query or self._priority_filter or self._due_filter)
@@ -1592,6 +1766,8 @@ class CollapsibleKanbanBoard(QWidget):
                 if hasattr(column, "setShowArchived"):
                     column.setShowArchived(self.show_archived)
         panel = self._getOwningPanel()
+        if panel and self.hasActiveSearch() and hasattr(panel, "refreshWorkspaceState"):
+            panel.refreshWorkspaceState()
         if summary_changed and panel and hasattr(panel, "scheduleBoardOrderingRefresh"):
             panel.scheduleBoardOrderingRefresh(delay_ms=0)
 
@@ -1608,6 +1784,7 @@ class CollapsibleKanbanBoard(QWidget):
             if self.isPreviewReady() or self.hasPreviewContent():
                 self.title_bar.setSummary(
                     counts["total"],
+                    counts["by_type"].get("in_progress", 0),
                     counts["by_type"].get("done", 0),
                     counts["by_type"].get("blocked", 0),
                 )
@@ -1615,6 +1792,7 @@ class CollapsibleKanbanBoard(QWidget):
             return summary_changed
         self.title_bar.setSummary(
             counts["total"],
+            counts["by_type"].get("in_progress", 0),
             counts["by_type"].get("done", 0),
             counts["by_type"].get("blocked", 0),
         )
@@ -1625,6 +1803,7 @@ class CollapsibleKanbanBoard(QWidget):
         has_meta_filter = bool(self._priority_filter or self._due_filter)
         if not normalized and not has_meta_filter:
             self._search_forced_header_only = False
+            self.title_bar.setMatchingCardCount(None)
             if self.isHydrated() or self.hasPreviewContent():
                 for column in self.columns:
                     column.applySearchFilter("", self.show_archived, "", "")
@@ -1632,59 +1811,63 @@ class CollapsibleKanbanBoard(QWidget):
             self._scheduleLayoutRefresh()
             return
 
-        if not self.isHydrated() and not self.hasPreviewContent():
-            board_title_matches = bool(normalized) and normalized in self.title.lower()
-            any_column_matches = False
-            if board_title_matches and not has_meta_filter:
-                any_column_matches = True
-            else:
-                for column in self._storedColumnsData():
-                    column_name = str(column.get("column_name", "")).strip()
-                    title_matches = bool(normalized) and normalized in column_name.lower()
-                    task_matches = False
-                    for task in column.get("tasks", []):
-                        task_visible = self._taskMetadataMatchesFilters(
-                            self._taskSearchMetadata(task),
-                            normalized,
-                            self._priority_filter,
-                            self._due_filter,
-                        )
-                        task_matches = task_matches or task_visible
-                    any_column_matches = any_column_matches or title_matches or task_matches
-            board_matches = board_title_matches or any_column_matches
-            self._search_forced_header_only = not board_matches
-            if self._search_forced_header_only:
-                self.visibility(False)
-            else:
-                self.visibility(not self._user_collapsed)
-            self._scheduleLayoutRefresh()
-            return
-
         board_title_matches = bool(normalized) and normalized in self.title.lower()
+        column_query = "" if board_title_matches else normalized
         any_column_matches = False
-        if board_title_matches and not has_meta_filter:
-            for column in self.columns:
-                column.applySearchFilter("", self.show_archived, "", "")
-            any_column_matches = True
-        else:
-            for column in self.columns:
-                any_column_matches = (
-                    column.applySearchFilter(
-                        normalized,
-                        self.show_archived,
-                        self._priority_filter,
-                        self._due_filter,
-                    )
-                    or any_column_matches
+        matching_cards = 0
+        for column in self.columns:
+            any_column_matches |= column.applySearchFilter(
+                column_query, self.show_archived, self._priority_filter, self._due_filter, filtering=True,
+            )
+            matching_cards += column.matching_card_count
+        if not self.isHydrated():
+            matching_cards = 0
+            today = QDate.currentDate()
+            for column in self._storedColumnsData():
+                title_matches = bool(normalized) and normalized in str(column.get("column_name", "")).lower()
+                task_query = "" if title_matches else column_query
+                column_type, _ = getResolvedColumnTypeEntry(
+                    column.get("column_name", ""), column.get("column_type", ""), self.column_type_catalog,
                 )
+                matches = sum(
+                    self._taskMetadataMatchesFilters(
+                        self._taskSearchMetadata(task), task_query, self._priority_filter, self._due_filter,
+                        column_type == "done", today,
+                    )
+                    for task in column.get("tasks", [])
+                )
+                matching_cards += matches
+                any_column_matches |= bool(matches or (title_matches and not has_meta_filter))
 
-        board_matches = board_title_matches or any_column_matches
+        self.title_bar.setMatchingCardCount(matching_cards, self._getSummaryCounts()["total"])
+        board_matches = any_column_matches or (board_title_matches and not has_meta_filter)
         self._search_forced_header_only = not board_matches
         if self._search_forced_header_only:
             self.visibility(False)
         else:
             self.visibility(not self._user_collapsed)
         self._scheduleLayoutRefresh()
+
+    def _updateColumnPicker(self):
+        bar = self.body_container.horizontalScrollBar()
+        self.title_bar.columns_button.setVisible(
+            self.is_visible and bar.maximum() > 0
+        )
+
+    def _populateColumnPicker(self):
+        menu = self.title_bar.columns_menu
+        menu.clear()
+        for column in self.columns:
+            if not column.isHidden():
+                menu.addAction(column.title, lambda _checked=False, col=column: self._revealColumn(col))
+
+    def _revealColumn(self, column):
+        """Bring the selected column header into view on both scroll axes."""
+        header_action = column.getMenuBarWidget().more_button
+        panel = self._getOwningPanel()
+        if panel is not None:
+            panel.revealColumnControl(column, header_action)
+        header_action.setFocus(Qt.OtherFocusReason)
 
     def setShowArchived(self, show_archived):
         normalized = bool(show_archived)
@@ -1712,60 +1895,6 @@ class CollapsibleKanbanBoard(QWidget):
         if not value:
             return True
         return str(task_data.get("priority", "")).strip().lower() == value
-
-    def _parseDueDate(self, due_text):
-        text = str(due_text or "").strip()
-        if not text:
-            return QDate()
-        direct = QDate.fromString(text, Qt.ISODate)
-        if direct.isValid():
-            return direct
-        formats = (
-            "yyyy-MM-dd",
-            "dd/MM/yyyy",
-            "MM/dd/yyyy",
-            "dd-MM-yyyy",
-            "dd MMM yyyy",
-            "d MMM yyyy",
-            "dd MMMM yyyy",
-            "d MMMM yyyy",
-        )
-        for fmt in formats:
-            parsed = QDate.fromString(text, fmt)
-            if parsed.isValid():
-                return parsed
-        return QDate()
-
-    def _getDueKind(self, due_date):
-        if not due_date or not due_date.isValid():
-            return "neutral"
-        days_remaining = QDate.currentDate().daysTo(due_date)
-        if days_remaining < 0:
-            return "due_overdue"
-        if days_remaining == 0:
-            return "due_today"
-        if days_remaining <= 2:
-            return "due_soon"
-        if days_remaining <= 7:
-            return "due_upcoming"
-        return "due"
-
-    def _matchesDueFilter(self, task_data, due_filter):
-        value = str(due_filter or "").strip().lower()
-        if not value:
-            return True
-        due_text = str(task_data.get("due", "")).strip()
-        parsed_due = self._parseDueDate(due_text)
-        kind = self._getDueKind(parsed_due) if parsed_due.isValid() else ("none" if not due_text else "due")
-        if value == "none":
-            return kind == "none"
-        if value == "overdue":
-            return kind == "due_overdue"
-        if value == "today":
-            return kind == "due_today"
-        if value == "upcoming":
-            return kind in {"due", "due_upcoming", "due_soon"}
-        return True
 
     def deleteData(self):
         self.saver.delete()
@@ -1817,6 +1946,7 @@ class CollapsibleKanbanBoard(QWidget):
             return
         self._updateAdaptiveColumnWidths()
         self._updateBodyHeight()
+        self._updateColumnPicker()
 
     def _updateAdaptiveColumnWidths(self):
         if self._layoutObjectsDisposed():
@@ -1836,9 +1966,10 @@ class CollapsibleKanbanBoard(QWidget):
             viewport_width = self.body_container.width()
         spacing = self.columns_layout.spacing()
         scale = self.app.getMenuScale()
-        width_state = (viewport_width, column_count, spacing, scale)
+        displayed = [column for column in active_columns if not column.isHidden()]
+        width_state = (viewport_width, column_count, len(displayed), spacing, scale)
         column_width = getAdaptiveColumnWidth(viewport_width, column_count, scale, spacing)
-        total_width = column_count * column_width + max(0, column_count - 1) * spacing
+        total_width = len(displayed) * column_width + max(0, len(displayed) - 1) * spacing
         if width_state == self._last_width_state and self.columns_host.width() == total_width:
             return
         self._last_width_state = width_state
@@ -1848,7 +1979,7 @@ class CollapsibleKanbanBoard(QWidget):
 
         if self._layoutObjectsDisposed():
             return
-        content_height = self._columnsContentHeight(active_columns)
+        content_height = self._columnsContentHeight(displayed)
         self.columns_host.setFixedSize(total_width, max(1, content_height))
         self.columns_host.updateGeometry()
 
@@ -1858,7 +1989,7 @@ class CollapsibleKanbanBoard(QWidget):
         active_columns = [
             column
             for column in (self.columns if columns is None else columns)
-            if not _qtObjectDeleted(column)
+            if not _qtObjectDeleted(column) and not column.isHidden()
         ]
         margins = self.columns_layout.contentsMargins()
         if not active_columns:
@@ -1881,17 +2012,18 @@ class CollapsibleKanbanBoard(QWidget):
             self.body_container.setFixedHeight(0)
             return
 
-        content_height = max(self._columnsContentHeight(), self.columns_host.height())
-        self.columns_host.setFixedHeight(max(1, content_height))
-        min_height = self.body_container.minimumHeight()
+        content_height = self._columnsContentHeight()
+        self.columns_host.setFixedHeight(content_height)
+        # Fixed geometry from the previous layout is not a minimum. Recompute
+        # the floor so switching density or reducing content can shrink the board.
         scrollbar = self.body_container.horizontalScrollBar()
         scrollbar_height = scrollbar.sizeHint().height() if scrollbar.isVisible() else 0
         frame = self.body_container.frameWidth() * 2
-        height_state = (content_height, min_height, scrollbar_height, self.is_visible)
+        height_state = (content_height, scrollbar_height, self.is_visible)
         if height_state == self._last_height_state:
             return
         self._last_height_state = height_state
-        target_height = max(min_height, content_height + scrollbar_height + frame)
+        target_height = content_height + scrollbar_height + frame
         self.body_container.setMaximumHeight(16777215)
         self.body_container.setFixedHeight(target_height)
         self.updateGeometry()
@@ -1932,6 +2064,8 @@ class CollapsibleKanbanBoard(QWidget):
 
     def prepareForShutdown(self):
         self._is_disposed = True
+        self._pending_compact_expansion_task_id = ""
+        self._pending_card_edit_task_id = ""
         self._layout_refresh_scheduled = False
         self._layout_refresh_pending = False
         self._derived_state_refresh_pending = False
